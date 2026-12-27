@@ -10,6 +10,7 @@ const STATUTS = [
 const MODE_SAISIE = 'formulaire';
 const TYPE_EXTERNE = 'Externe';
 const ORGANISMES = ['Sécurité sociale', 'Mutuelle', 'Employeur (note de frais)'];
+const MAX_RESULTATS_RAPIDES = 30;
 
 // Conservés d'une saisie à l'autre
 const memo = { compte: '', sens: '-1', statut: 'realisee', date: '', mode: 'operation' };
@@ -102,6 +103,10 @@ export function afficherOperation(conteneur) {
   for (const r of rapides) {
     r.rembs = rembsRapides.filter(x => x.depense_rapide_id === r.id);
     r.libelle = r.detail || chemin(r.rubrique_id);
+    r.recherche = normaliser([
+      r.libelle, chemin(r.rubrique_id), nomCompte(r.compte_id),
+      ...r.rembs.map(x => x.organisme ?? nomCompte(x.compte_id)),
+    ].join(' '));
   }
   rapides.sort((a, b) => a.libelle.localeCompare(b.libelle, 'fr', { sensitivity: 'base' }));
 
@@ -134,12 +139,11 @@ export function afficherOperation(conteneur) {
       <div data-ref="bloc-transfert" hidden></div>
       <form data-ref="form" class="form-operation" novalidate>
         <div class="bloc-rapide">
-          <button type="button" class="secondaire" data-ref="btn-rapide" aria-expanded="false">⚡ Dépense rapide</button>
-          <div class="panneau-rapide" data-ref="panneau-rapide" hidden>
-            <input data-ref="recherche-rapide" type="search"
-                   placeholder="Rechercher : biocoop, piano, dentiste…" aria-label="Rechercher une dépense rapide">
-            <ul class="resultats-rapides" data-ref="resultats-rapides" aria-live="polite"></ul>
-          </div>
+          <label>⚡ Dépense rapide
+            <input data-ref="recherche-rapide" type="search" autocomplete="off"
+                   placeholder="Tape un mot-clé : biocoop, piano, dentiste…">
+          </label>
+          <ul class="resultats-rapides" data-ref="resultats-rapides" aria-live="polite" hidden></ul>
         </div>
 
         <div class="grille">
@@ -538,28 +542,27 @@ export function afficherOperation(conteneur) {
     $('montant').select();
   }
 
-  // ---------- Dépense rapide : bouton et recherche par mots-clés ----------
-  for (const r of rapides) {
-    r.recherche = normaliser([
-      r.libelle, chemin(r.rubrique_id), nomCompte(r.compte_id),
-      ...r.rembs.map(x => x.organisme ?? nomCompte(x.compte_id)),
-    ].join(' '));
-  }
-
+  // ---------- Dépense rapide : barre de recherche ----------
   function dessinerResultats() {
     const liste = $('resultats-rapides');
+    const mots = normaliser($('recherche-rapide').value).split(/\s+/).filter(Boolean);
+    if (mots.length === 0) { // rien de tapé : pas de liste
+      liste.hidden = true;
+      liste.replaceChildren();
+      return;
+    }
+    liste.hidden = false;
     if (rapides.length === 0) {
       liste.replaceChildren(creer('li', 'discret',
         'Aucune dépense rapide active : crée-en dans « Gérer les dépenses rapides ».'));
       return;
     }
-    const mots = normaliser($('recherche-rapide').value).split(/\s+/).filter(Boolean);
     const trouves = rapides.filter(r => mots.every(m => r.recherche.includes(m)));
     if (trouves.length === 0) {
       liste.replaceChildren(creer('li', 'discret', 'Aucune dépense rapide ne correspond.'));
       return;
     }
-    liste.replaceChildren(...trouves.slice(0, 30).map(r => {
+    const elements = trouves.slice(0, MAX_RESULTATS_RAPIDES).map(r => {
       const compte = compteParId.has(r.compte_id) ? nomCompte(r.compte_id) : 'compte inactif';
       const montant = r.montant !== null ? ` · ${euros(r.montant)}` : '';
       const b = bouton('', 'resultat-rapide', () => choisirRapide(r));
@@ -568,34 +571,28 @@ export function afficherOperation(conteneur) {
       const li = document.createElement('li');
       li.append(b);
       return li;
-    }));
-  }
-
-  function ouvrirRapides(ouvrir) {
-    $('panneau-rapide').hidden = !ouvrir;
-    $('btn-rapide').setAttribute('aria-expanded', String(ouvrir));
-    if (ouvrir) {
-      $('recherche-rapide').value = '';
-      dessinerResultats();
-      $('recherche-rapide').focus();
+    });
+    if (trouves.length > MAX_RESULTATS_RAPIDES) {
+      elements.push(creer('li', 'discret',
+        `… et ${trouves.length - MAX_RESULTATS_RAPIDES} autre(s) : précise ta recherche.`));
     }
+    liste.replaceChildren(...elements);
   }
 
   function choisirRapide(r) {
-    ouvrirRapides(false);
-    $('btn-rapide').textContent = `⚡ ${r.libelle}`;
+    $('recherche-rapide').value = '';
+    dessinerResultats();
     appliquerRapide(r.id);
   }
 
-  $('btn-rapide').addEventListener('click', () => ouvrirRapides($('panneau-rapide').hidden));
   $('recherche-rapide').addEventListener('input', dessinerResultats);
   $('recherche-rapide').addEventListener('keydown', e => {
     if (e.key === 'Enter') { // prend le premier résultat (sans envoyer le formulaire)
       e.preventDefault();
       $('resultats-rapides').querySelector('button')?.click();
     } else if (e.key === 'Escape') {
-      ouvrirRapides(false);
-      $('btn-rapide').focus();
+      $('recherche-rapide').value = '';
+      dessinerResultats();
     }
   });
 
@@ -851,5 +848,6 @@ export function afficherOperation(conteneur) {
   dessinerLignes();
   dessinerRembs();
   majMode();
-  if (memo.mode === 'operation') $('montant').focus();
+  // Curseur directement dans la recherche de dépense rapide
+  if (memo.mode === 'operation') $('recherche-rapide').focus();
 }
