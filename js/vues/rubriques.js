@@ -220,6 +220,9 @@ export function afficherRubriques(conteneur) {
     // Uniquement les rubriques sans sous-rubrique : ce sont les seules utilisables
     const feuilles = noeuds.filter(r => r.enfants.length === 0);
     if (feuilles.length === 0) return message('Aucune rubrique à exporter.', 'erreur');
+    if (!window.XLSX) {
+      return message("Export impossible : la bibliothèque lib/xlsx.full.min.js n'est pas chargée.", 'erreur');
+    }
 
     const entetes = ['Niveau 1', 'Niveau 2', 'Niveau 3', 'Nature', 'Statut', 'Chemin'];
     const lignes = feuilles.map(r => {
@@ -232,32 +235,15 @@ export function afficherRubriques(conteneur) {
       ];
     });
 
+    // Fichier .xlsx brut, sans aucune mise en forme
+    const XLSX = window.XLSX;
+    const feuille = XLSX.utils.aoa_to_sheet([entetes, ...lignes]);
+    const classeur = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(classeur, feuille, 'Rubriques');
     const date = new Date().toLocaleDateString('sv'); // AAAA-MM-JJ, en date locale
-
-    if (window.XLSX) {
-      const XLSX = window.XLSX;
-      const feuille = XLSX.utils.aoa_to_sheet([entetes, ...lignes]);
-      feuille['!cols'] = [{ wch: 25 }, { wch: 30 }, { wch: 30 }, { wch: 10 }, { wch: 10 }, { wch: 60 }];
-      feuille['!autofilter'] = { ref: feuille['!ref'] };
-      const classeur = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(classeur, feuille, 'Rubriques');
-      XLSX.writeFile(classeur, `rubriques_${date}.xlsx`);
-    } else {
-      // Repli CSV : « ; » + BOM UTF-8 pour qu'Excel FR l'ouvre correctement
-      const echapper = v => `"${String(v).replace(/"/g, '""')}"`;
-      const csv = [entetes, ...lignes].map(l => l.map(echapper).join(';')).join('\r\n');
-      const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
-      const lien = document.createElement('a');
-      lien.href = URL.createObjectURL(blob);
-      lien.download = `rubriques_${date}.csv`;
-      document.body.append(lien);
-      lien.click();
-      lien.remove();
-      URL.revokeObjectURL(lien.href);
-    }
+    XLSX.writeFile(classeur, `rubriques_${date}.xlsx`);
     message(`${feuilles.length} rubrique(s) exportée(s).`, 'succes');
   }
-
   $('exporter').addEventListener('click', exporterRubriques);
 
   // ---------- Formulaire ----------
