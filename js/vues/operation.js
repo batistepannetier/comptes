@@ -1,5 +1,5 @@
 import * as db from '../db.js';
-import { message, euros, lireMontant, montantPourSaisie, dateFr } from '../outils.js';
+import { message, euros, lireMontant, montantPourSaisie, dateFr, normaliser } from '../outils.js';
 import { afficherFormTransfert } from './transfert.js';
 
 // ⚠️ Valeurs identiques aux CHECK de schema.sql
@@ -133,10 +133,13 @@ export function afficherOperation(conteneur) {
       </div>
       <div data-ref="bloc-transfert" hidden></div>
       <form data-ref="form" class="form-operation" novalidate>
-        <div class="grille" data-ref="bloc-rapide">
-          <label class="pleine">⚡ Dépense rapide
-            <select data-ref="rapide"></select>
-          </label>
+        <div class="bloc-rapide">
+          <button type="button" class="secondaire" data-ref="btn-rapide" aria-expanded="false">⚡ Dépense rapide</button>
+          <div class="panneau-rapide" data-ref="panneau-rapide" hidden>
+            <input data-ref="recherche-rapide" type="search"
+                   placeholder="Rechercher : biocoop, piano, dentiste…" aria-label="Rechercher une dépense rapide">
+            <ul class="resultats-rapides" data-ref="resultats-rapides" aria-live="polite"></ul>
+          </div>
         </div>
 
         <div class="grille">
@@ -218,14 +221,6 @@ export function afficherOperation(conteneur) {
   if (!payeurs.some(c => c.type !== TYPE_EXTERNE)) {
     message("Aucun compte actif : crée d'abord un compte dans « Gérer les comptes ».", 'erreur');
   }
-
-  // Liste des dépenses rapides
-  $('bloc-rapide').hidden = rapides.length === 0;
-  $('rapide').append(option('', '— Aucune (saisie libre) —'), ...rapides.map(r => {
-    const compte = compteParId.has(r.compte_id) ? nomCompte(r.compte_id) : 'compte inactif';
-    const montant = r.montant !== null ? ` · ${euros(r.montant)}` : '';
-    return option(String(r.id), `${r.libelle} · ${compte}${montant}`);
-  }));
 
   // Le mois d'imputation suit la date banque tant qu'on ne l'a pas modifié
   $('date').addEventListener('change', () => {
@@ -542,8 +537,66 @@ export function afficherOperation(conteneur) {
     $('montant').focus();
     $('montant').select();
   }
-  $('rapide').addEventListener('change', () => {
-    if ($('rapide').value) appliquerRapide(Number($('rapide').value));
+
+  // ---------- Dépense rapide : bouton et recherche par mots-clés ----------
+  for (const r of rapides) {
+    r.recherche = normaliser([
+      r.libelle, chemin(r.rubrique_id), nomCompte(r.compte_id),
+      ...r.rembs.map(x => x.organisme ?? nomCompte(x.compte_id)),
+    ].join(' '));
+  }
+
+  function dessinerResultats() {
+    const liste = $('resultats-rapides');
+    if (rapides.length === 0) {
+      liste.replaceChildren(creer('li', 'discret',
+        'Aucune dépense rapide active : crée-en dans « Gérer les dépenses rapides ».'));
+      return;
+    }
+    const mots = normaliser($('recherche-rapide').value).split(/\s+/).filter(Boolean);
+    const trouves = rapides.filter(r => mots.every(m => r.recherche.includes(m)));
+    if (trouves.length === 0) {
+      liste.replaceChildren(creer('li', 'discret', 'Aucune dépense rapide ne correspond.'));
+      return;
+    }
+    liste.replaceChildren(...trouves.slice(0, 30).map(r => {
+      const compte = compteParId.has(r.compte_id) ? nomCompte(r.compte_id) : 'compte inactif';
+      const montant = r.montant !== null ? ` · ${euros(r.montant)}` : '';
+      const b = bouton('', 'resultat-rapide', () => choisirRapide(r));
+      b.append(creer('strong', null, r.libelle),
+               creer('span', 'discret', ` · ${chemin(r.rubrique_id)} · ${compte}${montant}`));
+      const li = document.createElement('li');
+      li.append(b);
+      return li;
+    }));
+  }
+
+  function ouvrirRapides(ouvrir) {
+    $('panneau-rapide').hidden = !ouvrir;
+    $('btn-rapide').setAttribute('aria-expanded', String(ouvrir));
+    if (ouvrir) {
+      $('recherche-rapide').value = '';
+      dessinerResultats();
+      $('recherche-rapide').focus();
+    }
+  }
+
+  function choisirRapide(r) {
+    ouvrirRapides(false);
+    $('btn-rapide').textContent = `⚡ ${r.libelle}`;
+    appliquerRapide(r.id);
+  }
+
+  $('btn-rapide').addEventListener('click', () => ouvrirRapides($('panneau-rapide').hidden));
+  $('recherche-rapide').addEventListener('input', dessinerResultats);
+  $('recherche-rapide').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { // prend le premier résultat (sans envoyer le formulaire)
+      e.preventDefault();
+      $('resultats-rapides').querySelector('button')?.click();
+    } else if (e.key === 'Escape') {
+      ouvrirRapides(false);
+      $('btn-rapide').focus();
+    }
   });
 
   // ---------- Enregistrement ----------
