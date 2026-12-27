@@ -133,11 +133,18 @@ input:disabled { opacity: .5; cursor: not-allowed; }
 tr.sous-ligne td { font-size: .9em; color: var(--discret); border-bottom-style: dashed; }
 tr.sous-ligne td.libelle-remb { padding-left: 1.5em; }
 tr.selection td { background: color-mix(in srgb, var(--accent) 12%, transparent); }
-
 input[type="checkbox"] { width: 1.1em; height: 1.1em; accent-color: var(--accent); }
 select:disabled { cursor: not-allowed; }
-
 .choix-mode { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-
 .form-operation .grille + .grille { margin-top: 10px; }
 .form-operation .boutons-form { margin-top: 14px; }
+
+/* Dépense rapide : recherche */
+.bloc-rapide { margin-bottom: 14px; }
+.panneau-rapide { margin-top: 8px; padding: 10px; border: 1px solid var(--bordure); border-radius: 8px; background: var(--fond); }
+.panneau-rapide input { width: 100%; background: var(--carte); }
+.resultats-rapides { list-style: none; margin: 8px 0 0; padding: 0; max-height: 320px; overflow-y: auto; }
+.resultats-rapides li { margin: 0; }
+button.resultat-rapide { width: 100%; text-align: left; background: transparent; color: var(--texte);
+                         border: 1px solid transparent; border-radius: 6px; padding: 6px 8px; }
+button.resultat-rapide:hover, button.resultat-rapide:focus-visible { border-color: var(--accent); }
