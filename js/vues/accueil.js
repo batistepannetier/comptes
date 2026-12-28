@@ -1,16 +1,18 @@
 import * as db from '../db.js';
 import { euros } from '../outils.js';
+import { calculerResteAVivre } from '../provisions-calcul.js';
 
 // lien: null = fonction pas encore développée
 const FONCTIONS = [
-  { icone: '🏦', titre: 'Gérer les comptes',           lien: '#/comptes' },
-  { icone: '🗂️', titre: 'Gérer les rubriques',         lien: '#/rubriques' },
-  { icone: '✍️', titre: 'Nouvelle dépense',            lien: '#/operation' },
-  { icone: '🔎', titre: 'Suivi des opérations',        lien: '#/suivi' },
-  { icone: '🔁', titre: 'Remboursements entre comptes', lien: '#/virements' },
-  { icone: '⚡', titre: 'Gérer les dépenses rapides',  lien: '#/rapides' },
-  { icone: '📥', titre: 'Importer un relevé bancaire', lien: null },
-  { icone: '📅', titre: 'Préparer une nouvelle année', lien: null },
+  { icone: '🏦', titre: 'Gérer les comptes',             lien: '#/comptes' },
+  { icone: '🗂️', titre: 'Gérer les rubriques',           lien: '#/rubriques' },
+  { icone: '✍️', titre: 'Nouvelle dépense',              lien: '#/operation' },
+  { icone: '🔎', titre: 'Suivi des opérations',          lien: '#/suivi' },
+  { icone: '🔁', titre: 'Remboursements entre comptes',  lien: '#/virements' },
+  { icone: '⚡', titre: 'Gérer les dépenses rapides',    lien: '#/rapides' },
+  { icone: '🐷', titre: 'Gérer les provisions',          lien: '#/provisions' },
+  { icone: '📥', titre: 'Importer un relevé bancaire',   lien: null },
+  { icone: '📅', titre: 'Préparer une nouvelle année',   lien: null },
 ];
 
 function creer(balise, classe, texte) {
@@ -56,12 +58,15 @@ export function afficherAccueil(conteneur) {
     GROUP BY c.id
     ORDER BY c.ordre_affichage, c.nom`);
 
+  // Reste à vivre du mois, par compte courant
+  const resteAVivre = new Map(calculerResteAVivre().map(r => [r.id, r]));
+
   // Un groupe par compte courant actif, puis ses comptes épargne
   const groupes = new Map();
   for (const c of comptes) {
-    if (c.type === 'Courant') groupes.set(c.id, { titre: c.nom, comptes: [c], orphelin: false });
+    if (c.type === 'Courant') groupes.set(c.id, { id: c.id, titre: c.nom, comptes: [c], orphelin: false });
   }
-  const orphelins = { titre: 'Non rattachés', comptes: [], orphelin: true };
+  const orphelins = { id: null, titre: 'Non rattachés', comptes: [], orphelin: true };
   for (const c of comptes) {
     if (c.type === 'Courant') continue;
     (groupes.get(c.compte_rattachement_id) ?? orphelins).comptes.push(c);
@@ -84,6 +89,16 @@ export function afficherAccueil(conteneur) {
 
     if (g.orphelin) {
       bloc.append(creer('p', 'discret', 'Rattache ces comptes à un compte courant dans « Gérer les comptes ».'));
+    } else {
+      const rav = resteAVivre.get(g.id);
+      if (rav) {
+        const ligne = creer('p', 'reste-a-vivre');
+        ligne.append(
+          document.createTextNode('Reste à vivre ce mois : '),
+          creer('strong', rav.reste < 0 ? 'negatif' : null, euros(rav.reste)));
+        ligne.title = `Solde ${euros(rav.solde)} · prévues ${euros(rav.prevues)} · provisions ${euros(-rav.provisions)}`;
+        bloc.append(ligne);
+      }
     }
 
     const cartes = creer('div', 'cartes');
@@ -105,4 +120,3 @@ export function afficherAccueil(conteneur) {
     $('tuiles').append(tuile);
   }
 }
-
