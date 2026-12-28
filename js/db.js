@@ -170,4 +170,18 @@ export function lire(sql, params = []) {
 // Écriture : INSERT, UPDATE, DELETE
 export function executer(sql, params = []) {
   db.run(sql, params);
-}
+},
+
+  // v4 → v5 : provisions mensuelles et annuelles
+  base => {
+    base.run(`CREATE TABLE IF NOT EXISTS provisions (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      compte_id    INTEGER NOT NULL REFERENCES comptes(id),
+      rubrique_id  INTEGER NOT NULL REFERENCES rubriques(id),
+      type         TEXT    NOT NULL CHECK (type IN ('mensuelle', 'annuelle')),
+      montant      INTEGER NOT NULL CHECK (montant > 0),
+      annee_debut  INTEGER NOT NULL,
+      annee_fin    INTEGER,
+      actif        INTEGER NOT NULL DEFAULT 1 CHECK (actif IN (0, 1)))`);
+    base.run('CREATE INDEX IF NOT EXISTS idx_provisions_compte ON provisions(compte_id, rubrique_id)');
+  },
