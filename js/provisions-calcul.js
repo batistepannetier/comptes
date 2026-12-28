@@ -19,6 +19,8 @@ function partager(montant, n) {
   return parts;
 }
 
+const somme = t => t.reduce((s, x) => s + x, 0);
+
 // Compte courant (« monde ») de chaque compte : un courant est son propre monde,
 // une épargne appartient au monde de son compte de rattachement, un compte externe à aucun
 function chargerMondes() {
@@ -38,11 +40,17 @@ function chargerMondes() {
  *   depenses : dépenses nettes imputées sur le mois
  *   charge   : coût retenu pour le mois (lissé pour une annuelle)
  *   restant  : provision encore disponible sur le mois
+ * et sur l'année :
+ *   prevuAn, depenseAn
+ *   restantAnnee  : annuelle → provision − dépensé ; mensuelle → restant du mois en cours et des mois à venir
+ *   depassementAn : dépenses au-delà de la provision
  */
 export function calculerProvisions(annee, moisAnalyse) {
   const now = moisCourant();
   // Premier mois sur lequel répartir un dépassement annuel
   const debutRestant = annee === now.annee ? now.mois : (annee < now.annee ? 11 : 0);
+  // Premier mois encore « ouvert » (les reliquats des mois passés sont libérés)
+  const debutOuvert = annee === now.annee ? now.mois : (annee < now.annee ? 12 : 0);
 
   const monde = chargerMondes();
   const parents = new Map(db.lire('SELECT id, parent_id FROM rubriques').map(r => [r.id, r.parent_id]));
@@ -78,7 +86,7 @@ export function calculerProvisions(annee, moisAnalyse) {
 
   for (const p of provisions) {
     const d = p.depenses;
-    p.depenseAn = d.reduce((s, x) => s + x, 0);
+    p.depenseAn = somme(d);
 
     if (p.type === 'mensuelle') {
       p.prevu = Array(12).fill(p.montant);
@@ -86,6 +94,8 @@ export function calculerProvisions(annee, moisAnalyse) {
       p.restant = d.map(x => Math.max(0, p.montant - x));
       p.prevuAn = p.montant * 12;
       p.restantAn = null;
+      p.restantAnnee = somme(p.restant.slice(debutOuvert));
+      p.depassementAn = somme(d.map(x => Math.max(0, x - p.montant)));
     } else {
       p.prevu = partager(p.montant, 12);
       p.charge = [...p.prevu];
@@ -97,6 +107,8 @@ export function calculerProvisions(annee, moisAnalyse) {
       p.prevuAn = p.montant;
       p.restantAn = Math.max(0, p.montant - p.depenseAn);
       p.restant = d.map((x, m) => Math.min(Math.max(0, p.charge[m] - x), p.restantAn));
+      p.restantAnnee = p.restantAn;
+      p.depassementAn = Math.max(0, exces);
     }
     p.restantMois = p.restant[moisAnalyse];
   }
