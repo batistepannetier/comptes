@@ -9,6 +9,7 @@ import { afficherSuivi } from './vues/suivi.js';
 import { afficherVirements } from './vues/virements.js';
 import { afficherRapides } from './vues/rapides.js';
 import { afficherImportRapides } from './vues/import-rapides.js';
+import { afficherProvisions } from './vues/provisions.js';
 
 const ROUTES = {
   '': afficherAccueil,
@@ -20,19 +21,17 @@ const ROUTES = {
   'virements': afficherVirements,
   'rapides': afficherRapides,
   'rapides/import': afficherImportRapides,
+  'provisions': afficherProvisions,
 };
 
 const routeCourante = () => location.hash.replace(/^#\/?/, '');
 
 function rafraichir() {
   document.getElementById('nom-fichier').textContent = db.nomFichier() ?? 'Aucun fichier ouvert';
-
   const vue = ROUTES[routeCourante()];
   if (!vue) { location.hash = '#/'; return; } // adresse inconnue → accueil
-
   const conteneur = document.getElementById('vue');
   conteneur.replaceChildren();
-
   if (!db.estOuverte()) {
     const section = document.createElement('section');
     section.textContent = 'Ouvre ton fichier comptes.db (ou crée un nouveau fichier) pour commencer.';
@@ -83,5 +82,4 @@ async function demarrer() {
 document.getElementById('btn-nouveau').addEventListener('click', surNouveau);
 document.getElementById('btn-ouvrir').addEventListener('click', surOuvrir);
 window.addEventListener('hashchange', () => { message(''); rafraichir(); });
-
 demarrer();
