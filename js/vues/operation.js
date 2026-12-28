@@ -10,6 +10,7 @@ const STATUTS = [
 const MODE_SAISIE = 'formulaire';
 const TYPE_EXTERNE = 'Externe';
 const ORGANISMES = ['Sécurité sociale', 'Mutuelle', 'Employeur (note de frais)'];
+const PREFIXE_PERSONNE = 'Remboursement par ';
 const MAX_RESULTATS_RAPIDES = 30;
 
 // Conservés d'une saisie à l'autre
@@ -96,6 +97,12 @@ export function afficherOperation(conteneur) {
   const payeurs = [...tousComptes.filter(c => c.type !== TYPE_EXTERNE),
                    ...tousComptes.filter(c => c.type === TYPE_EXTERNE)];
 
+  // Personnes déjà saisies (libellés « Remboursement par … » hors mouvements entre comptes)
+  const personnes = db.lire(
+    `SELECT DISTINCT substr(libelle_bancaire, ?) AS nom FROM operations
+     WHERE libelle_bancaire LIKE ? AND contrepartie_id IS NULL AND operation_liee_id IS NOT NULL
+     ORDER BY nom`, [PREFIXE_PERSONNE.length + 1, `${PREFIXE_PERSONNE}%`]).map(p => p.nom);
+
   // Dépenses rapides actives
   const rapides = db.lire('SELECT id, compte_id, rubrique_id, detail, montant FROM depenses_rapides WHERE actif = 1');
   const rembsRapides = db.lire(
@@ -180,9 +187,9 @@ export function afficherOperation(conteneur) {
           <h3>Remboursements attendus</h3>
           <p class="reste succes" data-ref="aide-externe" hidden></p>
           <p class="discret aide">
-            Sécu, mutuelle, note de frais… ou un autre compte (Compte Commun, ta compagne…).
-            Une dette avec un compte externe passe automatiquement par son compte pivot.
-            Sans date banque, le remboursement est enregistré comme prévu.
+            Sécu, mutuelle, note de frais, une personne (ta mère, un ami…) ou un autre compte
+            (Compte Commun, ta conjointe…). Une dette avec un compte externe passe automatiquement
+            par son compte pivot. Sans date banque, le remboursement est enregistré comme prévu.
           </p>
           <div data-ref="rembs"></div>
           <div class="pied-lignes">
@@ -190,6 +197,7 @@ export function afficherOperation(conteneur) {
             <span data-ref="net" class="reste" aria-live="polite"></span>
           </div>
           <datalist id="liste-organismes"></datalist>
+          <datalist id="liste-personnes"></datalist>
         </div>
 
         <div class="boutons-form">
@@ -218,6 +226,7 @@ export function afficherOperation(conteneur) {
                      ...payeurs.map(c => option(String(c.id), libelleCompte(c))));
   for (const s of STATUTS) $('statut').append(option(s.valeur, s.libelle));
   conteneur.querySelector('#liste-organismes').append(...ORGANISMES.map(o => option(o, o)));
+  conteneur.querySelector('#liste-personnes').append(...personnes.map(p => option(p, p)));
   $('compte').value = payeurs.some(c => String(c.id) === memo.compte) ? memo.compte : '';
   $('sens').value = memo.sens;
   $('statut').value = memo.statut;
@@ -406,21 +415,25 @@ export function afficherOperation(conteneur) {
   });
 
   // ---------- Remboursements ----------
+  const LIBELLES_SOURCE = { organisme: 'Organisme', personne: 'Personne', compte: 'Compte' };
+
   function blocRemb(r, i) {
     const bloc = creer('div', 'ligne ligne-remb');
 
     const type = document.createElement('select');
-    type.append(option('organisme', 'Organisme / employeur'), option('compte', 'Un autre compte'));
+    type.append(option('organisme', 'Organisme / employeur'),
+                option('personne', 'Une personne'),
+                option('compte', 'Un autre compte'));
     type.value = r.type;
     type.addEventListener('change', () => { r.type = type.value; dessinerRembs(); });
 
     let source;
-    if (r.type === 'organisme') {
+    if (r.type === 'organisme' || r.type === 'personne') {
       source = document.createElement('input');
       source.type = 'text';
       source.maxLength = 60;
-      source.placeholder = 'Mutuelle';
-      source.setAttribute('list', 'liste-organismes');
+      source.placeholder = r.type === 'organisme' ? 'Mutuelle' : 'Maman, Julien…';
+      source.setAttribute('list', r.type === 'organisme' ? 'liste-organismes' : 'liste-personnes');
       source.value = r.source;
       source.addEventListener('input', () => { r.source = source.value; });
     } else {
@@ -449,7 +462,7 @@ export function afficherOperation(conteneur) {
 
     bloc.append(
       champ('Remboursé par', type),
-      champ(r.type === 'organisme' ? 'Organisme' : 'Compte', source),
+      champ(LIBELLES_SOURCE[r.type], source),
       champ('Montant (€)', montant),
       champ('Date banque (facultatif)', date),
       bouton('Retirer', 'petit danger', () => { rembs.splice(i, 1); dessinerRembs(); }));
@@ -663,8 +676,10 @@ export function afficherOperation(conteneur) {
         const montant = lireMontant(r.texte);
         if (!montant || montant < 0) return message(`Remboursement ${i + 1} : montant invalide.`, 'erreur');
         let etapes = null;
-        if (r.type === 'organisme') {
-          if (!r.source.trim()) return message(`Remboursement ${i + 1} : indique l'organisme.`, 'erreur');
+        if (r.type === 'organisme' || r.type === 'personne') {
+          if (!r.source.trim()) {
+            return message(`Remboursement ${i + 1} : indique ${r.type === 'organisme' ? "l'organisme" : 'la personne'}.`, 'erreur');
+          }
         } else {
           const source = Number(r.compteId);
           if (!source || source === compteId) {
@@ -713,9 +728,12 @@ export function afficherOperation(conteneur) {
 
       for (const r of aRembourser) {
         const commun = { statut: r.statut, date: r.date, lieeA: id, rubrique, detail };
-        if (r.type === 'organisme') {
-          inserer({ ...commun, compteId, montant: r.montant, libelle: `Remboursement ${r.source.trim()}`,
-                    lignesMois: lignesRemb(r.montant, 1) });
+        if (r.type === 'organisme' || r.type === 'personne') {
+          // L'organisme ou la personne rembourse directement le compte payeur
+          const libelle = r.type === 'personne'
+            ? `${PREFIXE_PERSONNE}${r.source.trim()}`
+            : `Remboursement ${r.source.trim()}`;
+          inserer({ ...commun, compteId, montant: r.montant, libelle, lignesMois: lignesRemb(r.montant, 1) });
         } else {
           for (const [debiteur, crediteur] of r.etapes) creerDette(debiteur, crediteur, r.montant, commun);
         }

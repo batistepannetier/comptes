@@ -6,7 +6,7 @@ const TYPES = [
   { valeur: 'hors-comptes', libelle: 'Tout sauf mouvements entre comptes' },
   { valeur: 'tout',         libelle: 'Tout' },
   { valeur: 'principale',   libelle: 'Dépenses et revenus' },
-  { valeur: 'organisme',    libelle: 'Remboursements par un organisme' },
+  { valeur: 'organisme',    libelle: 'Remboursements par un organisme ou une personne' },
   { valeur: 'compte',       libelle: 'Mouvements entre comptes' },
 ];
 const CONDITIONS_TYPE = {
@@ -123,7 +123,7 @@ export function afficherSuivi(conteneur) {
         </label>
         <label>Type <select data-ref="f-type"></select></label>
         <label>Rubrique <select data-ref="f-rubrique"></select></label>
-        <label>Recherche <input data-ref="f-texte" type="search" placeholder="Détail, libellé…"></label>
+        <label>Recherche <input data-ref="f-texte" type="search" placeholder="Détail, libellé, personne…"></label>
         <div class="boutons-form">
           <button type="button" class="petit secondaire" data-ref="reinit">Réinitialiser les filtres</button>
         </div>
@@ -429,7 +429,7 @@ export function afficherSuivi(conteneur) {
       question = `Supprimer l'opération de ${libelle} ?`;
       if (o.nb_liees > 0) question += `\n\nSes ${o.nb_liees} opération(s) de remboursement seront aussi supprimées.`;
     } else {
-      // Remboursement par un organisme
+      // Remboursement par un organisme ou une personne
       ids = [o.id];
       question = `Supprimer ce remboursement de ${libelle} ?\n\nLa dépense d'origine est conservée.`;
     }
