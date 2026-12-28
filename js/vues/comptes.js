@@ -77,6 +77,8 @@ export function afficherComptes(conteneur) {
 
   const nbRattaches = id =>
     db.lire('SELECT COUNT(*) AS nb FROM comptes WHERE compte_rattachement_id = ?', [id])[0].nb;
+  const nbProvisions = id =>
+    db.lire('SELECT COUNT(*) AS nb FROM provisions WHERE compte_id = ?', [id])[0].nb;
 
   // ---------- Liste ----------
   function bouton(texte, classes, action) {
@@ -91,13 +93,11 @@ export function afficherComptes(conteneur) {
   for (const c of comptes) {
     const tr = document.createElement('tr');
     if (!c.actif) tr.className = 'inactif';
-
     for (const valeur of [c.nom, libelleType(c.type), c.rattachement_nom ?? '—', c.actif ? 'Actif' : 'Inactif']) {
       const td = document.createElement('td');
       td.textContent = valeur;
       tr.append(td);
     }
-
     const tdActions = document.createElement('td');
     tdActions.className = 'col-actions';
     const actions = document.createElement('div');
@@ -192,7 +192,6 @@ export function afficherComptes(conteneur) {
         `Impossible de supprimer « ${c.nom} » : ${nb_operations} opération(s) y sont rattachées. ` +
         'Tu peux le désactiver à la place.', 'erreur');
     }
-
     // 2. Refus si des comptes (épargne ou externe) y sont rattachés
     const nb = nbRattaches(c.id);
     if (nb > 0) {
@@ -200,7 +199,6 @@ export function afficherComptes(conteneur) {
         `Impossible de supprimer « ${c.nom} » : ${nb} compte(s) y sont rattachés (épargne ou externe). ` +
         "Rattache-les d'abord à un autre compte courant.", 'erreur');
     }
-
     // 2 bis. Refus si des dépenses rapides utilisent ce compte
     const [{ nb_rapides }] = db.lire(
       `SELECT (SELECT COUNT(*) FROM depenses_rapides WHERE compte_id = ?)
@@ -208,9 +206,15 @@ export function afficherComptes(conteneur) {
     if (nb_rapides > 0) {
       return message(
         `Impossible de supprimer « ${c.nom} » : ${nb_rapides} dépense(s) rapide(s) l'utilisent. ` +
-        'Modifie-les ou supprime-les d\'abord.', 'erreur');
+        "Modifie-les ou supprime-les d'abord.", 'erreur');
     }
-
+    // 2 ter. Refus si des provisions sont rattachées au compte
+    const nbProv = nbProvisions(c.id);
+    if (nbProv > 0) {
+      return message(
+        `Impossible de supprimer « ${c.nom} » : ${nbProv} provision(s) y sont rattachées. ` +
+        "Supprime-les d'abord dans « Gérer les provisions ».", 'erreur');
+    }
     // 3. Confirmation (en signalant les règles d'import qui seront supprimées)
     const [{ nb_regles }] = db.lire(
       'SELECT COUNT(*) AS nb_regles FROM mapping_import WHERE compte_id = ?', [c.id]);
@@ -220,7 +224,6 @@ export function afficherComptes(conteneur) {
     }
     question += '\n\nCette action est irréversible.';
     if (!confirm(question)) return;
-
     // 4. Suppression dans une transaction : tout ou rien
     try {
       db.executer('BEGIN');
@@ -257,6 +260,11 @@ export function afficherComptes(conteneur) {
       if (nb > 0) {
         return message(
           `Ce compte a ${nb} compte(s) rattaché(s) (épargne ou externe) : il doit rester de type Courant.`, 'erreur');
+      }
+      const nbProv = nbProvisions(enEdition);
+      if (nbProv > 0) {
+        return message(
+          `Ce compte porte ${nbProv} provision(s) : il doit rester de type Courant.`, 'erreur');
       }
     }
 
