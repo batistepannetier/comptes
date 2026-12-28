@@ -84,6 +84,19 @@ const MIGRATIONS = [
     base.run('CREATE INDEX IF NOT EXISTS idx_rapides_remb ON depenses_rapides_remb(depense_rapide_id)');
   },
 
+  // v4 → v5 : provisions mensuelles et annuelles
+  base => {
+    base.run(`CREATE TABLE IF NOT EXISTS provisions (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      compte_id    INTEGER NOT NULL REFERENCES comptes(id),
+      rubrique_id  INTEGER NOT NULL REFERENCES rubriques(id),
+      type         TEXT    NOT NULL CHECK (type IN ('mensuelle', 'annuelle')),
+      montant      INTEGER NOT NULL CHECK (montant > 0),
+      annee_debut  INTEGER NOT NULL,
+      annee_fin    INTEGER,
+      actif        INTEGER NOT NULL DEFAULT 1 CHECK (actif IN (0, 1)))`);
+    base.run('CREATE INDEX IF NOT EXISTS idx_provisions_compte ON provisions(compte_id, rubrique_id)');
+  },
 ];
 
 function migrer(base) {
@@ -120,7 +133,6 @@ export async function creerFichier() {
   const reponse = await fetch('sql/schema.sql');
   if (!reponse.ok) throw new Error('fichier sql/schema.sql introuvable');
   const schema = await reponse.text();
-
   const nouvelle = new SQL.Database();
   try {
     nouvelle.exec(schema);
@@ -136,7 +148,6 @@ export async function creerFichier() {
 export async function ouvrirFichier() {
   const [h] = await window.showOpenFilePicker({ types: TYPES_FICHIER, multiple: false });
   const octets = new Uint8Array(await (await h.getFile()).arrayBuffer());
-
   const nouvelle = new SQL.Database(octets);
   try {
     const verif = nouvelle.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'comptes'");
@@ -170,18 +181,4 @@ export function lire(sql, params = []) {
 // Écriture : INSERT, UPDATE, DELETE
 export function executer(sql, params = []) {
   db.run(sql, params);
-},
-
-  // v4 → v5 : provisions mensuelles et annuelles
-  base => {
-    base.run(`CREATE TABLE IF NOT EXISTS provisions (
-      id           INTEGER PRIMARY KEY AUTOINCREMENT,
-      compte_id    INTEGER NOT NULL REFERENCES comptes(id),
-      rubrique_id  INTEGER NOT NULL REFERENCES rubriques(id),
-      type         TEXT    NOT NULL CHECK (type IN ('mensuelle', 'annuelle')),
-      montant      INTEGER NOT NULL CHECK (montant > 0),
-      annee_debut  INTEGER NOT NULL,
-      annee_fin    INTEGER,
-      actif        INTEGER NOT NULL DEFAULT 1 CHECK (actif IN (0, 1)))`);
-    base.run('CREATE INDEX IF NOT EXISTS idx_provisions_compte ON provisions(compte_id, rubrique_id)');
-  },
+}
