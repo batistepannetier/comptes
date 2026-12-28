@@ -34,7 +34,6 @@ button.danger { background: transparent; border-color: var(--erreur); color: var
 button:disabled { opacity: .5; cursor: not-allowed; }
 a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 input, select { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--bordure); background: var(--fond); color: var(--texte); }
-
 .message { margin: 0 0 12px; min-height: 1.4em; color: var(--discret); }
 .message.succes { color: var(--succes); }
 .message.erreur { color: var(--erreur); }
@@ -151,3 +150,9 @@ select:disabled { cursor: not-allowed; }
 button.resultat-rapide { width: 100%; text-align: left; background: transparent; color: var(--texte);
                          border: 1px solid transparent; border-radius: 6px; padding: 6px 8px; }
 button.resultat-rapide:hover, button.resultat-rapide:focus-visible { border-color: var(--accent); }
+
+/* Provisions */
+.fort { font-weight: 700; }
+.reste-a-vivre { margin: 0 0 10px; font-size: .95em; }
+tr.ligne-total td { font-weight: 700; border-top: 2px solid var(--bordure); }
+label.ligne-label { flex-direction: row; align-items: center; gap: 8px; }
