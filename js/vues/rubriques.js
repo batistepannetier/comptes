@@ -42,7 +42,6 @@ export function afficherRubriques(conteneur) {
   const noeuds = [];
   const aplatir = liste => liste.forEach(r => { noeuds.push(r); aplatir(r.enfants); });
   aplatir(racines);
-
   let enEdition = null; // rubrique en cours de modification
 
   conteneur.innerHTML = `
@@ -120,7 +119,6 @@ export function afficherRubriques(conteneur) {
     const arbre = document.createElement('div');
     arbre.className = 'arbre';
     arbre.style.paddingLeft = `${(r.niveau - 1) * 1.5}em`;
-
     if (r.enfants.length > 0) {
       const b = bouton(ouvert ? '▾' : '▸', 'deplier', () => {
         if (ouverts.has(r.id)) ouverts.delete(r.id); else ouverts.add(r.id);
@@ -138,7 +136,6 @@ export function afficherRubriques(conteneur) {
       puce.setAttribute('aria-hidden', 'true');
       arbre.append(puce);
     }
-
     const nom = document.createElement('span');
     nom.textContent = r.nom;
     arbre.append(nom);
@@ -148,7 +145,6 @@ export function afficherRubriques(conteneur) {
       nb.textContent = `(${r.enfants.length})`;
       arbre.append(nb);
     }
-
     const tdNom = document.createElement('td');
     tdNom.append(arbre);
 
@@ -190,7 +186,6 @@ export function afficherRubriques(conteneur) {
     const terme = normaliser(recherche);
     const lignes = racines.flatMap(r => rendre(r, terme, false));
     $('liste').replaceChildren(...lignes);
-
     const vide = $('vide');
     vide.hidden = lignes.length > 0;
     vide.textContent = racines.length === 0
@@ -223,7 +218,6 @@ export function afficherRubriques(conteneur) {
     if (!window.XLSX) {
       return message("Export impossible : la bibliothèque lib/xlsx.full.min.js n'est pas chargée.", 'erreur');
     }
-
     const entetes = ['Niveau 1', 'Niveau 2', 'Niveau 3', 'Nature', 'Statut', 'Chemin'];
     const lignes = feuilles.map(r => {
       const noms = cheminNoms(r);
@@ -234,7 +228,6 @@ export function afficherRubriques(conteneur) {
         r.chemin,
       ];
     });
-
     // Fichier .xlsx brut, sans aucune mise en forme
     const XLSX = window.XLSX;
     const feuille = XLSX.utils.aoa_to_sheet([entetes, ...lignes]);
@@ -257,7 +250,6 @@ export function afficherRubriques(conteneur) {
       option.textContent = texte;
       select.append(option);
     };
-
     if (r === null) {                 // ajout : n'importe quel N1 ou N2 actif
       ajouter('', '— Aucune (niveau 1) —');
       for (const p of noeuds) if (p.niveau < NIVEAU_MAX && p.actif) ajouter(String(p.id), p.chemin);
@@ -344,7 +336,6 @@ export function afficherRubriques(conteneur) {
         `Impossible de supprimer « ${r.nom} » : elle contient ${r.enfants.length} sous-rubrique(s). ` +
         "Supprime-les ou déplace-les d'abord.", 'erreur');
     }
-
     // 2. Refus si des opérations l'utilisent
     const [{ nb_lignes }] = db.lire(
       'SELECT COUNT(*) AS nb_lignes FROM lignes_operation WHERE rubrique_id = ?', [r.id]);
@@ -353,7 +344,6 @@ export function afficherRubriques(conteneur) {
         `Impossible de supprimer « ${r.nom} » : ${nb_lignes} ligne(s) d'opération l'utilisent. ` +
         'Tu peux la désactiver à la place.', 'erreur');
     }
-
     // 3. Refus si des dépenses rapides l'utilisent
     const [{ nb_rapides }] = db.lire(
       'SELECT COUNT(*) AS nb_rapides FROM depenses_rapides WHERE rubrique_id = ?', [r.id]);
@@ -362,7 +352,14 @@ export function afficherRubriques(conteneur) {
         `Impossible de supprimer « ${r.nom} » : ${nb_rapides} dépense(s) rapide(s) l'utilisent. ` +
         "Modifie-les ou supprime-les d'abord.", 'erreur');
     }
-
+    // 3 bis. Refus si des provisions l'utilisent
+    const [{ nb_provisions }] = db.lire(
+      'SELECT COUNT(*) AS nb_provisions FROM provisions WHERE rubrique_id = ?', [r.id]);
+    if (nb_provisions > 0) {
+      return message(
+        `Impossible de supprimer « ${r.nom} » : ${nb_provisions} provision(s) l'utilisent. ` +
+        "Supprime-les d'abord dans « Gérer les provisions ».", 'erreur');
+    }
     // 4. Confirmation (en signalant les règles d'import concernées)
     const [{ nb_regles }] = db.lire(
       'SELECT COUNT(*) AS nb_regles FROM mapping_import_lignes WHERE rubrique_id = ?', [r.id]);
@@ -370,7 +367,6 @@ export function afficherRubriques(conteneur) {
     if (nb_regles > 0) question += `\n\nElle est proposée par ${nb_regles} règle(s) d'import, qui ne la proposeront plus.`;
     question += '\n\nCette action est irréversible.';
     if (!confirm(question)) return;
-
     // 5. Suppression dans une transaction : tout ou rien
     try {
       db.executer('BEGIN');
@@ -386,12 +382,10 @@ export function afficherRubriques(conteneur) {
 
   // ---------- Validation ----------
   $('annuler').addEventListener('click', () => modeAjout());
-
   $('form').addEventListener('submit', async evenement => {
     evenement.preventDefault();
     const nom = $('nom').value.trim().replace(/\s+/g, ' ');
     if (!nom) return message('Le nom de la rubrique est obligatoire.', 'erreur');
-
     const parentId = $('parent').value === '' ? null : Number($('parent').value);
     const parent = parentId === null ? null : parId.get(parentId);
     const niveau = parent ? parent.niveau + 1 : 1;
@@ -403,7 +397,6 @@ export function afficherRubriques(conteneur) {
     if (freres.some(f => f.id !== enEdition?.id && normaliser(f.nom) === normaliser(nom))) {
       return message(`La rubrique « ${nom} » existe déjà à cet endroit.`, 'erreur');
     }
-
     // Règle de la feuille : on ne place pas de sous-rubrique sous une rubrique déjà utilisée
     if (parentId !== null && parentId !== enEdition?.parent_id) {
       const [{ nb }] = db.lire(
