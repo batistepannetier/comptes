@@ -1,10 +1,14 @@
 import * as db from '../db.js';
 import { message, euros, lireMontant, montantPourSaisie } from '../outils.js';
-import { TYPES_PROVISION, moisCourant, calculerProvisions } from '../provisions-calcul.js';
+import {
+  TYPES_PROVISION, moisCourant, moisTexte, moisDecale, formatMois, periodeTexte, chevauche, calculerProvisions,
+} from '../provisions-calcul.js';
 
 const MOIS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
               'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
 const libelleType = v => TYPES_PROVISION.find(t => t.valeur === v)?.libelle ?? v;
+const suffixe = p => (p.type === 'annuelle' ? ' / an' : ' / mois');
+const anneeDe = texte => (texte ? Number(texte.slice(0, 4)) : null);
 const somme = t => t.reduce((s, x) => s + x, 0);
 
 // Période analysée, conservée quand on quitte l'écran
@@ -31,7 +35,8 @@ function bouton(texte, classes, action) {
 
 export function afficherProvisions(conteneur) {
   const now = moisCourant();
-  if (!/^\d{4}-\d{2}$/.test(etat.mois)) etat.mois = `${now.annee}-${String(now.mois + 1).padStart(2, '0')}`;
+  const moisActuel = moisTexte(now.annee, now.mois);
+  if (!/^\d{4}-\d{2}$/.test(etat.mois)) etat.mois = moisActuel;
   if (!Number.isInteger(etat.annee)) etat.annee = now.annee;
   const parAnnee = etat.mode === 'annee';
   const annee = parAnnee ? etat.annee : Number(etat.mois.slice(0, 4));
@@ -66,14 +71,24 @@ export function afficherProvisions(conteneur) {
     "SELECT id, nom, actif FROM comptes WHERE type = 'Courant' ORDER BY ordre_affichage, nom");
   const nomCompte = id => courants.find(c => c.id === id)?.nom ?? '?';
   const provisions = db.lire(
-    'SELECT id, compte_id, rubrique_id, type, montant, annee_debut, annee_fin, actif FROM provisions');
+    'SELECT id, compte_id, rubrique_id, type, montant, mois_debut, mois_fin, actif FROM provisions');
   provisions.sort((a, b) => b.actif - a.actif
     || nomCompte(a.compte_id).localeCompare(nomCompte(b.compte_id), 'fr')
-    || chemin(a.rubrique_id).localeCompare(chemin(b.rubrique_id), 'fr', { sensitivity: 'base' }));
+    || chemin(a.rubrique_id).localeCompare(chemin(b.rubrique_id), 'fr', { sensitivity: 'base' })
+    || a.mois_debut.localeCompare(b.mois_debut));
   const calculs = new Map(calculerProvisions(annee, moisIdx).map(p => [p.id, p]));
 
-  let enEdition = null;  // provision en cours de modification
-  let rubriqueIds = [];  // [N1, N2, N3]
+  const statut = p => {
+    if (!p.actif) return 'Inactive';
+    if (p.mois_fin && p.mois_fin < moisActuel) return 'Terminée';
+    if (p.mois_debut > moisActuel) return 'À venir';
+    return 'Active';
+  };
+  const libelleDate = (p, texte) => (p.type === 'annuelle' ? texte.slice(0, 4) : formatMois(texte));
+
+  let enEdition = null;     // provision en cours de modification
+  let rubriqueIds = [];     // [N1, N2, N3]
+  let cibleNouveau = null;  // provision dont on change le montant pour le futur
 
   conteneur.innerHTML = `
     <p><a href="#/" class="retour">← Retour à l'accueil</a></p>
@@ -87,8 +102,10 @@ export function afficherProvisions(conteneur) {
           <label><span data-ref="libelle-montant">Montant mensuel (€)</span>
             <input data-ref="montant" type="text" inputmode="decimal" placeholder="1000,00">
           </label>
-          <label>Année de début <input data-ref="debut" type="number" min="2000" max="2100"></label>
-          <label>Année de fin (facultatif) <input data-ref="fin" type="number" min="2000" max="2100"></label>
+          <label data-ref="bloc-debut-mois">Mois de début <input data-ref="debut-mois" type="month"></label>
+          <label data-ref="bloc-fin-mois">Mois de fin (facultatif) <input data-ref="fin-mois" type="month"></label>
+          <label data-ref="bloc-debut-an">Année de début <input data-ref="debut-an" type="number" min="2000" max="2100"></label>
+          <label data-ref="bloc-fin-an">Année de fin (facultatif) <input data-ref="fin-an" type="number" min="2000" max="2100"></label>
         </div>
         <div class="grille">
           <label>Rubrique — niveau 1 <select data-ref="n1"></select></label>
@@ -96,12 +113,29 @@ export function afficherProvisions(conteneur) {
           <label>Niveau 3 (facultatif) <select data-ref="n3"></select></label>
         </div>
         <p class="discret aide">
-          La provision couvre la rubrique choisie et toutes ses sous-rubriques. Pour changer un montant
-          à partir d'une année, mets une année de fin sur l'ancienne provision et crée-en une nouvelle.
+          La provision couvre la rubrique choisie et toutes ses sous-rubriques. Pour changer le montant pour
+          la suite, utilise « Nouveau montant » dans la liste : la période passée garde son ancien montant.
+          « Modifier » corrige la provision sur toute sa période.
         </p>
         <div class="boutons-form">
           <button type="submit" data-ref="valider">Ajouter</button>
           <button type="button" class="secondaire" data-ref="annuler" hidden>Annuler</button>
+        </div>
+      </form>
+    </section>
+
+    <section data-ref="bloc-nouveau" hidden>
+      <h2 data-ref="titre-nouveau"></h2>
+      <p class="discret aide" data-ref="aide-nouveau"></p>
+      <form data-ref="form-nouveau" class="form-operation" novalidate>
+        <div class="grille">
+          <label>Nouveau montant (€) <input data-ref="nv-montant" type="text" inputmode="decimal"></label>
+          <label data-ref="bloc-nv-mois">À partir du mois <input data-ref="nv-mois" type="month"></label>
+          <label data-ref="bloc-nv-an">À partir de l'année <input data-ref="nv-an" type="number" min="2000" max="2100"></label>
+        </div>
+        <div class="boutons-form">
+          <button type="submit">Valider le nouveau montant</button>
+          <button type="button" class="secondaire" data-ref="nv-annuler">Annuler</button>
         </div>
       </form>
     </section>
@@ -143,11 +177,13 @@ export function afficherProvisions(conteneur) {
         <button type="button" class="petit secondaire" data-ref="fermer-detail">Fermer</button>
       </div>
       <p class="aide" data-ref="resume-detail"></p>
+      <h3>Historique des montants</h3>
+      <ul class="aide" data-ref="historique"></ul>
       <div class="defilement">
         <table>
           <thead><tr>
             <th>Mois</th><th class="num">Provision</th><th class="num">Dépensé</th>
-            <th class="num">Charge retenue</th><th class="num">Restant</th>
+            <th class="num">Charge retenue</th><th class="num">Restant</th><th class="num">Libéré</th>
           </tr></thead>
           <tbody data-ref="detail"></tbody>
         </table>
@@ -170,10 +206,15 @@ export function afficherProvisions(conteneur) {
     ...courants.filter(c => c.actif).map(c => option(String(c.id), c.nom)));
   $('type').append(...TYPES_PROVISION.map(t => option(t.valeur, t.libelle)));
 
-  function majLibelleMontant() {
-    $('libelle-montant').textContent = $('type').value === 'annuelle' ? 'Montant annuel (€)' : 'Montant mensuel (€)';
+  function majType() {
+    const annuelle = $('type').value === 'annuelle';
+    $('libelle-montant').textContent = annuelle ? 'Montant annuel (€)' : 'Montant mensuel (€)';
+    $('bloc-debut-mois').hidden = annuelle;
+    $('bloc-fin-mois').hidden = annuelle;
+    $('bloc-debut-an').hidden = !annuelle;
+    $('bloc-fin-an').hidden = !annuelle;
   }
-  $('type').addEventListener('change', majLibelleMontant);
+  $('type').addEventListener('change', majType);
 
   // Cascade : le niveau 1 est obligatoire, les niveaux 2 et 3 sont facultatifs
   const selects = [$('n1'), $('n2'), $('n3')];
@@ -204,10 +245,11 @@ export function afficherProvisions(conteneur) {
   function modeAjout() {
     enEdition = null;
     $('form').reset();
-    $('debut').value = String(now.annee);
+    $('debut-mois').value = moisActuel;
+    $('debut-an').value = String(now.annee);
     rubriqueIds = [];
     majCascade();
-    majLibelleMontant();
+    majType();
     $('titre-form').textContent = 'Ajouter une provision';
     $('valider').textContent = 'Ajouter';
     $('annuler').hidden = true;
@@ -218,17 +260,38 @@ export function afficherProvisions(conteneur) {
     $('compte').value = String(p.compte_id);
     $('type').value = p.type;
     $('montant').value = montantPourSaisie(p.montant);
-    $('debut').value = String(p.annee_debut);
-    $('fin').value = p.annee_fin ? String(p.annee_fin) : '';
+    $('debut-mois').value = p.mois_debut;
+    $('fin-mois').value = p.mois_fin ?? '';
+    $('debut-an').value = String(anneeDe(p.mois_debut));
+    $('fin-an').value = p.mois_fin ? String(anneeDe(p.mois_fin)) : '';
     rubriqueIds = ancetres(p.rubrique_id).filter(id => parId.get(id)?.actif);
     majCascade();
-    majLibelleMontant();
-    $('titre-form').textContent = `Modifier la provision « ${chemin(p.rubrique_id)} »`;
+    majType();
+    $('titre-form').textContent = `Modifier la provision « ${chemin(p.rubrique_id)} » (${periodeTexte(p)})`;
     $('valider').textContent = 'Enregistrer';
     $('annuler').hidden = false;
     $('titre-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
   $('annuler').addEventListener('click', modeAjout);
+
+  // Période saisie → { debut, fin } au format AAAA-MM
+  function lirePeriodeForm(type) {
+    if (type === 'mensuelle') {
+      const debut = $('debut-mois').value;
+      const fin = $('fin-mois').value || null;
+      if (!/^\d{4}-\d{2}$/.test(debut)) return { erreur: 'Choisis le mois de début.' };
+      if (fin && fin < debut) return { erreur: 'Le mois de fin doit être postérieur ou égal au mois de début.' };
+      return { debut, fin };
+    }
+    const a = Number($('debut-an').value);
+    const texteFin = $('fin-an').value.trim();
+    const f = texteFin === '' ? null : Number(texteFin);
+    if (!Number.isInteger(a) || a < 2000 || a > 2100) return { erreur: 'Année de début invalide.' };
+    if (f !== null && (!Number.isInteger(f) || f < a || f > 2100)) {
+      return { erreur: "L'année de fin doit être postérieure ou égale à l'année de début." };
+    }
+    return { debut: `${a}-01`, fin: f === null ? null : `${f}-12` };
+  }
 
   $('form').addEventListener('submit', async evenement => {
     evenement.preventDefault();
@@ -236,40 +299,102 @@ export function afficherProvisions(conteneur) {
     const type = $('type').value;
     const montant = lireMontant($('montant').value);
     const rubrique = rubriqueIds[rubriqueIds.length - 1] ?? null;
-    const debut = Number($('debut').value);
-    const fin = $('fin').value.trim() === '' ? null : Number($('fin').value);
 
     if (!compteId) return message('Choisis le compte courant.', 'erreur');
     if (!rubrique) return message('Choisis au moins la rubrique de niveau 1.', 'erreur');
     if (!montant || montant < 0) return message('Saisis un montant positif (exemple : 1000,00).', 'erreur');
-    if (!Number.isInteger(debut) || debut < 2000 || debut > 2100) return message('Année de début invalide.', 'erreur');
-    if (fin !== null && (!Number.isInteger(fin) || fin < debut || fin > 2100)) {
-      return message("L'année de fin doit être postérieure ou égale à l'année de début.", 'erreur');
-    }
+    const periode = lirePeriodeForm(type);
+    if (periode.erreur) return message(periode.erreur, 'erreur');
+    const cible = { mois_debut: periode.debut, mois_fin: periode.fin };
 
-    // Pas deux provisions actives sur le même compte et la même rubrique pour une même année
+    // Pas deux provisions actives sur le même compte et la même rubrique sur des périodes qui se chevauchent
     const conflit = provisions.find(q => q.id !== enEdition?.id && q.actif
-      && q.compte_id === compteId && q.rubrique_id === rubrique
-      && q.annee_debut <= (fin ?? 9999) && (q.annee_fin ?? 9999) >= debut);
+      && q.compte_id === compteId && q.rubrique_id === rubrique && chevauche(q, cible));
     if (conflit) {
       return message(`Une provision existe déjà sur « ${chemin(rubrique)} » pour ${nomCompte(compteId)} ` +
-                     `sur cette période (${conflit.annee_debut} → ${conflit.annee_fin ?? '…'}).`, 'erreur');
+                     `sur une période qui se chevauche (${periodeTexte(conflit)}).`, 'erreur');
     }
 
+    const valeurs = [compteId, rubrique, type, montant, periode.debut, periode.fin,
+                     anneeDe(periode.debut), anneeDe(periode.fin)];
     try {
       if (enEdition === null) {
         db.executer(
-          `INSERT INTO provisions (compte_id, rubrique_id, type, montant, annee_debut, annee_fin)
-           VALUES (?, ?, ?, ?, ?, ?)`, [compteId, rubrique, type, montant, debut, fin]);
+          `INSERT INTO provisions (compte_id, rubrique_id, type, montant, mois_debut, mois_fin, annee_debut, annee_fin)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, valeurs);
       } else {
         db.executer(
-          `UPDATE provisions SET compte_id = ?, rubrique_id = ?, type = ?, montant = ?, annee_debut = ?, annee_fin = ?
-           WHERE id = ?`, [compteId, rubrique, type, montant, debut, fin, enEdition.id]);
+          `UPDATE provisions SET compte_id = ?, rubrique_id = ?, type = ?, montant = ?,
+                  mois_debut = ?, mois_fin = ?, annee_debut = ?, annee_fin = ?
+           WHERE id = ?`, [...valeurs, enEdition.id]);
       }
     } catch (e) {
       return message(`Enregistrement impossible : ${e.message}`, 'erreur');
     }
     await sauvegarder(`Provision « ${chemin(rubrique)} » ${enEdition === null ? 'ajoutée' : 'modifiée'}.`);
+  });
+
+  // ---------- Nouveau montant à partir de… ----------
+  function ouvrirNouveau(p) {
+    cibleNouveau = p;
+    const mensuelle = p.type === 'mensuelle';
+    $('bloc-nouveau').hidden = false;
+    $('titre-nouveau').textContent = `Nouveau montant — ${chemin(p.rubrique_id)} (${nomCompte(p.compte_id)})`;
+    $('aide-nouveau').textContent =
+      `Montant actuel : ${euros(p.montant)}${suffixe(p)}, période ${periodeTexte(p)}. ` +
+      `L'ancien montant s'arrête ${mensuelle ? 'le mois' : "l'année"} précédent${mensuelle ? '' : 'e'} ` +
+      'la date choisie ; le nouveau démarre à cette date.';
+    $('nv-montant').value = montantPourSaisie(p.montant);
+    $('bloc-nv-mois').hidden = !mensuelle;
+    $('bloc-nv-an').hidden = mensuelle;
+    $('nv-mois').value = moisActuel > p.mois_debut ? moisActuel : moisDecale(p.mois_debut, 1);
+    $('nv-an').value = String(Math.max(now.annee + 1, anneeDe(p.mois_debut) + 1));
+    $('titre-nouveau').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('nv-montant').focus({ preventScroll: true });
+  }
+  $('nv-annuler').addEventListener('click', () => { cibleNouveau = null; $('bloc-nouveau').hidden = true; });
+
+  $('form-nouveau').addEventListener('submit', async evenement => {
+    evenement.preventDefault();
+    const p = cibleNouveau;
+    if (!p) return;
+    const montant = lireMontant($('nv-montant').value);
+    if (!montant || montant < 0) return message('Saisis un montant positif (exemple : 1100,00).', 'erreur');
+    if (montant === p.montant) return message("Le montant est identique à l'actuel.", 'erreur');
+
+    let debut;
+    if (p.type === 'mensuelle') {
+      debut = $('nv-mois').value;
+      if (!/^\d{4}-\d{2}$/.test(debut)) return message('Choisis le mois de départ.', 'erreur');
+    } else {
+      const a = Number($('nv-an').value);
+      if (!Number.isInteger(a) || a < 2000 || a > 2100) return message('Année invalide.', 'erreur');
+      debut = `${a}-01`;
+    }
+    if (debut <= p.mois_debut) {
+      return message(`La date doit être postérieure au début de la provision (${libelleDate(p, p.mois_debut)}). ` +
+                     'Pour corriger le montant depuis le début, utilise « Modifier ».', 'erreur');
+    }
+    if (p.mois_fin && debut > p.mois_fin) {
+      return message(`Cette provision se termine en ${libelleDate(p, p.mois_fin)} : ` +
+                     'change plutôt le montant de la provision suivante.', 'erreur');
+    }
+
+    const finAncienne = moisDecale(debut, -1);
+    try {
+      db.executer('BEGIN');
+      db.executer('UPDATE provisions SET mois_fin = ?, annee_fin = ? WHERE id = ?',
+                  [finAncienne, anneeDe(finAncienne), p.id]);
+      db.executer(
+        `INSERT INTO provisions (compte_id, rubrique_id, type, montant, mois_debut, mois_fin, annee_debut, annee_fin, actif)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [p.compte_id, p.rubrique_id, p.type, montant, debut, p.mois_fin, anneeDe(debut), anneeDe(p.mois_fin), p.actif]);
+      db.executer('COMMIT');
+    } catch (e) {
+      try { db.executer('ROLLBACK'); } catch { /* aucune transaction en cours */ }
+      return message(`Changement impossible : ${e.message}`, 'erreur');
+    }
+    await sauvegarder(`« ${chemin(p.rubrique_id)} » : ${euros(montant)}${suffixe(p)} à partir de ${libelleDate(p, debut)}.`);
   });
 
   // ---------- Période analysée ----------
@@ -291,43 +416,44 @@ export function afficherProvisions(conteneur) {
     afficherProvisions(conteneur);
   });
   $('aide-analyse').textContent = parAnnee
-    ? `Restant ${annee} : pour une provision annuelle, provision de l'année − dépensé ; pour une provision ` +
-      "mensuelle, ce qui reste sur le mois en cours et les mois à venir (les reliquats des mois passés sont libérés). " +
-      'Dépassement : dépenses au-delà de la provision.'
-    : "Restant (mois) : ce qu'il reste à dépenser sur le mois. Pour une provision annuelle, c'est la part du mois, " +
-      "plafonnée par ce qui reste sur l'année.";
+    ? `Restant ${annee} : pour une annuelle, provision − dépensé tant que l'année n'est pas terminée ; pour une ` +
+      'mensuelle, le mois en cours et les mois à venir. Libéré : reliquats des mois terminés (mensuelle) ou de ' +
+      "l'année terminée (annuelle), qui redeviennent disponibles. Dépassement : dépenses au-delà de la provision."
+    : "Restant : ce qu'il reste à dépenser sur le mois (pour une annuelle, la part du mois plafonnée par ce qui " +
+      "reste sur l'année). Libéré : reliquat d'un mois terminé (mensuelle) ou d'une année terminée (annuelle, " +
+      'affiché en décembre).';
 
   // ---------- Liste ----------
   const entetes = parAnnee
     ? [['Compte'], ['Rubrique'], ['Type'], ['Montant', 'num'], ['Période'],
        [`Provision ${annee}`, 'num'], [`Dépensé ${annee}`, 'num'], [`Restant ${annee}`, 'num'],
-       ['Dépassement', 'num'], ['Statut'], ['Actions', 'col-actions']]
+       ['Libéré', 'num'], ['Dépassement', 'num'], ['Statut'], ['Actions', 'col-actions']]
     : [['Compte'], ['Rubrique'], ['Type'], ['Montant', 'num'], ['Période'],
        [`Provision ${MOIS[moisIdx].toLowerCase()} ${annee}`, 'num'], ['Dépensé (mois)', 'num'],
-       ['Restant (mois)', 'num'], [`Dépensé / prévu ${annee}`, 'num'], ['Statut'], ['Actions', 'col-actions']];
+       ['Restant (mois)', 'num'], ['Libéré (mois)', 'num'], [`Dépensé / prévu ${annee}`, 'num'],
+       ['Statut'], ['Actions', 'col-actions']];
   $('entetes').replaceChildren(...entetes.map(([texte, classe]) => creer('th', classe, texte)));
   $('vide').hidden = provisions.length > 0;
 
-  // Les 3 ou 4 colonnes chiffrées de la période analysée
   const valeurs = c => (parAnnee
-    ? [c.prevuAn, c.depenseAn, c.restantAnnee, c.depassementAn]
-    : [c.prevu[moisIdx], c.depenses[moisIdx], c.restantMois]);
-  const totaux = parAnnee ? [0, 0, 0, 0] : [0, 0, 0];
+    ? [c.prevuAn, c.depenseAn, c.restantAnnee, c.libereAn, c.depassementAn]
+    : [c.prevu[moisIdx], c.depenses[moisIdx], c.restantMois, c.libere[moisIdx]]);
+  const totaux = parAnnee ? [0, 0, 0, 0, 0] : [0, 0, 0, 0];
   const totauxAn = { depense: 0, prevu: 0 };
   let nbCalculees = 0;
 
   for (const p of provisions) {
-    const c = calculs.get(p.id); // absent si inactive ou hors période pour l'année analysée
+    const calcul = calculs.get(p.id); // absent si inactive ou hors période pour l'année analysée
+    const c = calcul && (parAnnee || calcul.couvert[moisIdx]) ? calcul : null;
     const tr = document.createElement('tr');
-    if (!p.actif) tr.className = 'inactif';
-    const suffixe = p.type === 'annuelle' ? ' / an' : ' / mois';
+    if (!p.actif || statut(p) === 'Terminée') tr.className = 'inactif';
 
     tr.append(
       creer('td', null, nomCompte(p.compte_id)),
       creer('td', null, chemin(p.rubrique_id)),
       creer('td', null, libelleType(p.type)),
-      creer('td', 'num', `${euros(p.montant)}${suffixe}`),
-      creer('td', null, `${p.annee_debut} → ${p.annee_fin ?? '…'}`));
+      creer('td', 'num', `${euros(p.montant)}${suffixe(p)}`),
+      creer('td', null, periodeTexte(p)));
 
     if (c) {
       nbCalculees++;
@@ -338,7 +464,8 @@ export function afficherProvisions(conteneur) {
           creer('td', 'num', euros(v[0])),
           creer('td', v[1] > v[0] ? 'num negatif' : 'num', euros(v[1])),
           creer('td', v[2] === 0 ? 'num discret' : 'num fort', euros(v[2])),
-          creer('td', v[3] > 0 ? 'num negatif' : 'num discret', euros(v[3])));
+          creer('td', 'num discret', euros(v[3])),
+          creer('td', v[4] > 0 ? 'num negatif' : 'num discret', euros(v[4])));
       } else {
         totauxAn.depense += c.depenseAn;
         totauxAn.prevu += c.prevuAn;
@@ -346,20 +473,24 @@ export function afficherProvisions(conteneur) {
           creer('td', 'num', euros(v[0])),
           creer('td', v[1] > c.charge[moisIdx] ? 'num negatif' : 'num', euros(v[1])),
           creer('td', v[2] === 0 ? 'num discret' : 'num fort', euros(v[2])),
+          creer('td', 'num discret', euros(v[3])),
           creer('td', c.depenseAn > c.prevuAn ? 'num negatif' : 'num',
                 `${euros(c.depenseAn)} / ${euros(c.prevuAn)}`));
       }
     } else {
-      for (let k = 0; k < 4; k++) tr.append(creer('td', 'num discret', '—'));
+      for (let k = 0; k < 5; k++) tr.append(creer('td', 'num discret', '—'));
     }
-    tr.append(creer('td', null, p.actif ? 'Active' : 'Inactive'));
+    tr.append(creer('td', null, statut(p)));
 
     const tdActions = creer('td', 'col-actions');
     const actions = creer('div', 'actions-ligne');
     const btnDetail = bouton('Détail', 'petit secondaire', () => afficherDetail(p));
-    btnDetail.disabled = !c;
+    btnDetail.disabled = !calcul;
+    const btnNouveau = bouton('Nouveau montant', 'petit secondaire', () => ouvrirNouveau(p));
+    btnNouveau.disabled = !p.actif;
     actions.append(
       btnDetail,
+      btnNouveau,
       bouton('Modifier', 'petit secondaire', () => modeModification(p)),
       bouton(p.actif ? 'Désactiver' : 'Réactiver', 'petit secondaire', () => basculerActif(p)),
       bouton('Supprimer', 'petit danger', () => supprimer(p)));
@@ -388,16 +519,18 @@ export function afficherProvisions(conteneur) {
     }
     const lignes = provisions.map(p => {
       const n = noms(p.rubrique_id);
+      const annuelle = p.type === 'annuelle';
       return [
         nomCompte(p.compte_id), n[0] ?? '', n[1] ?? '', n[2] ?? '',
         libelleType(p.type), p.montant / 100,
-        p.annee_debut, p.annee_fin ?? '',
+        annuelle ? anneeDe(p.mois_debut) : p.mois_debut,
+        p.mois_fin ? (annuelle ? anneeDe(p.mois_fin) : p.mois_fin) : '',
         p.actif ? 'Active' : 'Inactive',
       ];
     });
     const XLSX = window.XLSX;
     const feuille = XLSX.utils.aoa_to_sheet([
-      ['Compte', 'Niveau 1', 'Niveau 2', 'Niveau 3', 'Type', 'Montant', 'Année début', 'Année fin', 'Statut'],
+      ['Compte', 'Niveau 1', 'Niveau 2', 'Niveau 3', 'Type', 'Montant', 'Début', 'Fin', 'Statut'],
       ...lignes]);
     const classeur = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(classeur, feuille, 'Provisions');
@@ -413,34 +546,54 @@ export function afficherProvisions(conteneur) {
     if (!c) return;
     $('bloc-detail').hidden = false;
     $('titre-detail').textContent = `${chemin(p.rubrique_id)} — ${nomCompte(p.compte_id)} — ${annee}`;
-    $('resume-detail').textContent = p.type === 'annuelle'
-      ? `Provision annuelle de ${euros(p.montant)} : ${euros(c.depenseAn)} dépensés, ` +
-        (c.depassementAn > 0
-          ? `dépassement de ${euros(c.depassementAn)} réparti sur les mois restants.`
-          : `reste ${euros(c.restantAnnee)} sur l'année.`)
-      : `Provision mensuelle de ${euros(p.montant)} : ${euros(c.depenseAn)} dépensés sur l'année, ` +
-        `reste ${euros(c.restantAnnee)} sur le mois en cours et les mois à venir.`;
+
+    if (p.type === 'annuelle') {
+      $('resume-detail').textContent = annee < now.annee
+        ? `Année terminée : ${euros(c.depenseAn)} dépensés sur ${euros(p.montant)}, ` +
+          `${euros(c.libereAn)} non consommés et libérés.`
+        : `Provision annuelle de ${euros(p.montant)} : ${euros(c.depenseAn)} dépensés, ` +
+          (c.depassementAn > 0
+            ? `dépassement de ${euros(c.depassementAn)} réparti sur les mois restants.`
+            : `reste ${euros(c.restantAnnee)} sur l'année.`);
+    } else {
+      $('resume-detail').textContent =
+        `Provision mensuelle de ${euros(p.montant)} : ${euros(c.depenseAn)} dépensés sur ${annee}, ` +
+        `reste ${euros(c.restantAnnee)} sur le mois en cours et les mois à venir, ` +
+        `${euros(c.libereAn)} libérés sur les mois terminés.`;
+    }
+
+    const historique = provisions
+      .filter(q => q.compte_id === p.compte_id && q.rubrique_id === p.rubrique_id)
+      .sort((a, b) => a.mois_debut.localeCompare(b.mois_debut));
+    $('historique').replaceChildren(...historique.map(q => creer('li', q.id === p.id ? 'fort' : null,
+      `${periodeTexte(q)} : ${euros(q.montant)}${suffixe(q)} (${libelleType(q.type)}, ${statut(q).toLowerCase()})`)));
 
     const surligne = !parAnnee || annee === now.annee;
     const lignes = MOIS.map((nom, m) => {
       const tr = document.createElement('tr');
       if (surligne && m === moisIdx) tr.className = 'selection';
+      if (!c.couvert[m]) {
+        tr.append(creer('td', 'discret', nom), ...Array.from({ length: 5 }, () => creer('td', 'num discret', '—')));
+        return tr;
+      }
       tr.append(
         creer('td', null, nom),
         creer('td', 'num', euros(c.prevu[m])),
         creer('td', c.depenses[m] > c.charge[m] ? 'num negatif' : 'num', euros(c.depenses[m])),
         creer('td', 'num', euros(c.charge[m])),
-        creer('td', 'num', euros(c.restant[m])));
+        creer('td', 'num', euros(c.restant[m])),
+        creer('td', 'num discret', euros(c.libere[m])));
       return tr;
     });
     const total = document.createElement('tr');
     total.className = 'ligne-total';
     total.append(
       creer('td', null, 'Total'),
-      creer('td', 'num', euros(somme(c.prevu))),
+      creer('td', 'num', euros(c.prevuAn)),
       creer('td', 'num', euros(c.depenseAn)),
       creer('td', 'num', euros(somme(c.charge))),
-      creer('td', 'num', euros(c.restantAnnee)));
+      creer('td', 'num', euros(c.restantAnnee)),
+      creer('td', 'num', euros(c.libereAn)));
     $('detail').replaceChildren(...lignes, total);
     $('titre-detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
@@ -453,7 +606,7 @@ export function afficherProvisions(conteneur) {
   }
 
   async function supprimer(p) {
-    if (!confirm(`Supprimer la provision « ${chemin(p.rubrique_id)} » (${nomCompte(p.compte_id)}) ?\n\n` +
+    if (!confirm(`Supprimer la provision « ${chemin(p.rubrique_id)} » (${nomCompte(p.compte_id)}, ${periodeTexte(p)}) ?\n\n` +
                  'Les opérations ne sont pas touchées. Cette action est irréversible.')) return;
     try {
       db.executer('DELETE FROM provisions WHERE id = ?', [p.id]);

@@ -5,11 +5,38 @@ export const TYPES_PROVISION = [
   { valeur: 'annuelle',  libelle: 'Annuelle' },
 ];
 
+// ---------- Outils de dates (mois au format AAAA-MM) ----------
+const pad = n => String(n).padStart(2, '0');
+
 // Mois courant : { annee: 2026, mois: 0 à 11 }
 export function moisCourant() {
   const d = new Date();
   return { annee: d.getFullYear(), mois: d.getMonth() };
 }
+
+// (2026, 0) → "2026-01"
+export const moisTexte = (annee, m) => `${annee}-${pad(m + 1)}`;
+
+// ("2026-01", -1) → "2025-12"
+export function moisDecale(texte, n) {
+  const total = Number(texte.slice(0, 4)) * 12 + Number(texte.slice(5, 7)) - 1 + n;
+  return moisTexte(Math.floor(total / 12), ((total % 12) + 12) % 12);
+}
+
+// "2026-09" → "09/2026" ; null → "…"
+export const formatMois = texte => (texte ? `${texte.slice(5, 7)}/${texte.slice(0, 4)}` : '…');
+
+// Période lisible : "2026 → …" (annuelle) ou "01/2026 → 08/2026" (mensuelle)
+export function periodeTexte(p) {
+  if (p.type === 'annuelle') return `${p.mois_debut.slice(0, 4)} → ${p.mois_fin ? p.mois_fin.slice(0, 4) : '…'}`;
+  return `${formatMois(p.mois_debut)} → ${formatMois(p.mois_fin)}`;
+}
+
+// Deux périodes { mois_debut, mois_fin } se chevauchent-elles ?
+export const chevauche = (a, b) =>
+  a.mois_debut <= (b.mois_fin ?? '9999-12') && b.mois_debut <= (a.mois_fin ?? '9999-12');
+
+const couvre = (p, mois) => p.mois_debut <= mois && (p.mois_fin === null || p.mois_fin >= mois);
 
 // Partage un montant (centimes) en n parts entières ; le reste va sur la dernière
 function partager(montant, n) {
@@ -33,39 +60,44 @@ function chargerMondes() {
 }
 
 /**
- * Calcule toutes les provisions actives d'une année.
+ * Calcule toutes les provisions actives sur une année.
  * moisAnalyse : 0 à 11, le mois pour lequel on calcule « restantMois ».
  * Pour chaque provision, renvoie (tableaux de 12 mois, en centimes) :
+ *   couvert  : le mois est-il dans la période de la provision ?
  *   prevu    : provision du mois
  *   depenses : dépenses nettes imputées sur le mois
  *   charge   : coût retenu pour le mois (lissé pour une annuelle)
- *   restant  : provision encore disponible sur le mois
- * et sur l'année :
- *   prevuAn, depenseAn
- *   restantAnnee  : annuelle → provision − dépensé ; mensuelle → restant du mois en cours et des mois à venir
- *   depassementAn : dépenses au-delà de la provision
+ *   restant  : provision encore disponible (0 une fois la période terminée)
+ *   libere   : reliquat non dépensé, libéré à la fin du mois (mensuelle) ou de l'année (annuelle, en décembre)
+ * et sur l'année : prevuAn, depenseAn, restantAnnee, libereAn, depassementAn
  */
 export function calculerProvisions(annee, moisAnalyse) {
   const now = moisCourant();
+  const anneeClose = annee < now.annee;
   // Premier mois sur lequel répartir un dépassement annuel
-  const debutRestant = annee === now.annee ? now.mois : (annee < now.annee ? 11 : 0);
-  // Premier mois encore « ouvert » (les reliquats des mois passés sont libérés)
-  const debutOuvert = annee === now.annee ? now.mois : (annee < now.annee ? 12 : 0);
+  const debutRestant = annee === now.annee ? now.mois : (anneeClose ? 11 : 0);
+  // Premier mois encore ouvert (les mois avant sont terminés)
+  const debutOuvert = annee === now.annee ? now.mois : (anneeClose ? 12 : 0);
 
   const monde = chargerMondes();
   const parents = new Map(db.lire('SELECT id, parent_id FROM rubriques').map(r => [r.id, r.parent_id]));
   const provisions = db.lire(`
-    SELECT id, compte_id, rubrique_id, type, montant, annee_debut, annee_fin
+    SELECT id, compte_id, rubrique_id, type, montant, mois_debut, mois_fin
     FROM provisions
-    WHERE actif = 1 AND annee_debut <= ? AND (annee_fin IS NULL OR annee_fin >= ?)`, [annee, annee]);
+    WHERE actif = 1 AND mois_debut <= ? AND (mois_fin IS NULL OR mois_fin >= ?)`,
+    [`${annee}-12`, `${annee}-01`]);
 
+  // Plusieurs provisions possibles par compte et rubrique (une par période)
   const index = new Map();
   for (const p of provisions) {
+    p.couvert = Array.from({ length: 12 }, (_, m) => couvre(p, moisTexte(annee, m)));
     p.depenses = Array(12).fill(0);
-    index.set(`${p.compte_id}|${p.rubrique_id}`, p);
+    const cle = `${p.compte_id}|${p.rubrique_id}`;
+    if (!index.has(cle)) index.set(cle, []);
+    index.get(cle).push(p);
   }
 
-  // Chaque ligne va à la provision la plus précise de son monde (sa rubrique, puis ses parents)
+  // Chaque ligne va à la provision la plus précise de son monde, active sur son mois
   const lignes = db.lire(`
     SELECT l.rubrique_id, l.montant, l.mois_imputation, o.compte_id
     FROM lignes_operation l
@@ -76,7 +108,7 @@ export function calculerProvisions(annee, moisAnalyse) {
     if (!w) continue;
     const m = Number(l.mois_imputation.slice(5, 7)) - 1;
     for (let r = l.rubrique_id; r != null; r = parents.get(r)) {
-      const p = index.get(`${w}|${r}`);
+      const p = index.get(`${w}|${r}`)?.find(q => q.couvert[m]);
       if (p) {
         p.depenses[m] -= l.montant; // une dépense (négative) devient un montant dépensé positif
         break;
@@ -87,15 +119,21 @@ export function calculerProvisions(annee, moisAnalyse) {
   for (const p of provisions) {
     const d = p.depenses;
     p.depenseAn = somme(d);
+    p.restant = Array(12).fill(0);
+    p.libere = Array(12).fill(0);
 
     if (p.type === 'mensuelle') {
-      p.prevu = Array(12).fill(p.montant);
-      p.charge = d.map(x => Math.max(p.montant, x));
-      p.restant = d.map(x => Math.max(0, p.montant - x));
-      p.prevuAn = p.montant * 12;
-      p.restantAn = null;
-      p.restantAnnee = somme(p.restant.slice(debutOuvert));
-      p.depassementAn = somme(d.map(x => Math.max(0, x - p.montant)));
+      p.prevu = p.couvert.map(c => (c ? p.montant : 0));
+      p.charge = d.map((x, m) => (p.couvert[m] ? Math.max(p.montant, x) : x));
+      for (let m = 0; m < 12; m++) {
+        if (!p.couvert[m]) continue;
+        const reste = Math.max(0, p.montant - d[m]);
+        if (m < debutOuvert) p.libere[m] = reste; // mois terminé : le reliquat est libéré
+        else p.restant[m] = reste;
+      }
+      p.prevuAn = somme(p.prevu);
+      p.restantAnnee = somme(p.restant);
+      p.depassementAn = somme(d.map((x, m) => (p.couvert[m] ? Math.max(0, x - p.montant) : 0)));
     } else {
       p.prevu = partager(p.montant, 12);
       p.charge = [...p.prevu];
@@ -104,12 +142,20 @@ export function calculerProvisions(annee, moisAnalyse) {
         const parts = partager(exces, 12 - debutRestant);
         parts.forEach((x, k) => { p.charge[debutRestant + k] += x; });
       }
+      const nonConsomme = Math.max(0, p.montant - p.depenseAn);
+      if (anneeClose) {
+        p.libere[11] = nonConsomme; // année terminée : la provision disparaît
+        p.restantAnnee = 0;
+      } else {
+        p.restantAnnee = nonConsomme;
+        for (let m = debutOuvert; m < 12; m++) {
+          p.restant[m] = Math.min(Math.max(0, p.charge[m] - d[m]), nonConsomme);
+        }
+      }
       p.prevuAn = p.montant;
-      p.restantAn = Math.max(0, p.montant - p.depenseAn);
-      p.restant = d.map((x, m) => Math.min(Math.max(0, p.charge[m] - x), p.restantAn));
-      p.restantAnnee = p.restantAn;
       p.depassementAn = Math.max(0, exces);
     }
+    p.libereAn = somme(p.libere);
     p.restantMois = p.restant[moisAnalyse];
   }
   return provisions;
@@ -121,7 +167,7 @@ export function calculerProvisions(annee, moisAnalyse) {
  */
 export function calculerResteAVivre() {
   const { annee, mois } = moisCourant();
-  const finMois = `${annee}-${String(mois + 1).padStart(2, '0')}-01`;
+  const finMois = `${annee}-${pad(mois + 1)}-01`;
   const provisions = calculerProvisions(annee, mois);
 
   return db.lire(`

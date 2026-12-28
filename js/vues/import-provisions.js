@@ -1,10 +1,11 @@
 import * as db from '../db.js';
 import { message, euros, lireMontant, normaliser } from '../outils.js';
-import { TYPES_PROVISION, moisCourant } from '../provisions-calcul.js';
+import { TYPES_PROVISION, moisCourant, moisTexte, periodeTexte, chevauche } from '../provisions-calcul.js';
 
-const COLONNES = ['Compte', 'Niveau 1', 'Niveau 2', 'Niveau 3', 'Type', 'Montant', 'Année début', 'Année fin', 'Statut'];
+const COLONNES = ['Compte', 'Niveau 1', 'Niveau 2', 'Niveau 3', 'Type', 'Montant', 'Début', 'Fin', 'Statut'];
 const SEP = '\u0001';
 const libelleType = v => TYPES_PROVISION.find(t => t.valeur === v)?.libelle ?? v;
+const pad = n => String(n).padStart(2, '0');
 
 // Index des rubriques par chemin normalisé (« courses␁alimentation␁biocoop »)
 function chargerRubriques() {
@@ -27,13 +28,17 @@ function lireType(texte) {
   return null;
 }
 
-function lireAnnee(texte) {
-  if (!/^\d{4}$/.test(texte)) return null;
-  const a = Number(texte);
-  return a >= 2000 && a <= 2100 ? a : null;
+// "2026" | "2026-09" | "09/2026" | "01/09/2026" → { annee, mois (1-12 ou null) } ; invalide → null
+function lireBorne(texte) {
+  const valider = (annee, mois) =>
+    (annee >= 2000 && annee <= 2100 && (mois === null || (mois >= 1 && mois <= 12)) ? { annee, mois } : null);
+  let m;
+  if ((m = texte.match(/^(\d{4})$/))) return valider(Number(m[1]), null);
+  if ((m = texte.match(/^(\d{4})-(\d{1,2})$/))) return valider(Number(m[1]), Number(m[2]));
+  if ((m = texte.match(/^(\d{1,2})\/(\d{4})$/))) return valider(Number(m[2]), Number(m[1]));
+  if ((m = texte.match(/^\d{1,2}\/(\d{1,2})\/(\d{4})$/))) return valider(Number(m[2]), Number(m[1]));
+  return null;
 }
-
-const chevauche = (a, b) => a.debut <= (b.fin ?? 9999) && b.debut <= (a.fin ?? 9999);
 
 export function afficherImportProvisions(conteneur) {
   const now = moisCourant();
@@ -41,8 +46,7 @@ export function afficherImportProvisions(conteneur) {
   const comptes = db.lire('SELECT id, nom, type, actif FROM comptes');
   const compteParNom = new Map(comptes.map(c => [normaliser(c.nom), c]));
   const nomCompte = id => comptes.find(c => c.id === id)?.nom ?? '?';
-  const existantes = db.lire('SELECT compte_id, rubrique_id, annee_debut, annee_fin FROM provisions')
-    .map(p => ({ compte: p.compte_id, rubrique: p.rubrique_id, debut: p.annee_debut, fin: p.annee_fin }));
+  const existantes = db.lire('SELECT compte_id, rubrique_id, mois_debut, mois_fin FROM provisions');
 
   let analyse = null;
   let entetesModifie = false; // l'utilisateur a-t-il touché la case « en-têtes » ?
@@ -58,7 +62,10 @@ export function afficherImportProvisions(conteneur) {
       <ul class="discret aide">
         <li>Compte : un compte courant actif. Rubrique : n'importe quel niveau (les niveaux 2 et 3 peuvent rester vides).</li>
         <li>Type : « Mensuelle » ou « Annuelle ». Montant : mensuel pour une provision mensuelle, annuel pour une annuelle.</li>
-        <li>Année début vide = ${now.annee}. Année fin et Statut facultatifs (Statut vide = Active).</li>
+        <li>Début et Fin : 2026, 2026-09, 09/2026 ou 01/09/2026. Pour une annuelle, seule l'année compte.
+            Début vide = ${moisTexte(now.annee, now.mois).split('-').reverse().join('/')} (mensuelle) ou ${now.annee} (annuelle).
+            Fin vide = sans fin. Une année seule en Fin vaut décembre.</li>
+        <li>Statut facultatif (vide = Active). Mets les colonnes Début et Fin au format Texte dans Excel.</li>
         <li>Une provision qui existe déjà sur le même compte et la même rubrique pour une période qui se chevauche n'est pas recréée.</li>
       </ul>
       <div class="actions-ligne" style="margin-bottom: 10px;">
@@ -122,14 +129,22 @@ export function afficherImportProvisions(conteneur) {
     const montant = lireMontant(montantTxt.replace(/€/g, '').trim());
     if (!montant || montant <= 0) return erreur(`montant « ${montantTxt} » invalide`);
 
-    // Période
-    const debut = debutTxt === '' ? now.annee : lireAnnee(debutTxt);
-    if (debut === null) return erreur(`année de début « ${debutTxt} » invalide`);
+    // Période (AAAA-MM)
+    const annuelle = type === 'annuelle';
+    let debut;
+    if (debutTxt === '') {
+      debut = annuelle ? `${now.annee}-01` : moisTexte(now.annee, now.mois);
+    } else {
+      const b = lireBorne(debutTxt);
+      if (!b) return erreur(`début « ${debutTxt} » invalide`);
+      debut = `${b.annee}-${annuelle ? '01' : pad(b.mois ?? 1)}`;
+    }
     let fin = null;
     if (finTxt !== '') {
-      fin = lireAnnee(finTxt);
-      if (fin === null) return erreur(`année de fin « ${finTxt} » invalide`);
-      if (fin < debut) return erreur("l'année de fin est antérieure à l'année de début");
+      const b = lireBorne(finTxt);
+      if (!b) return erreur(`fin « ${finTxt} » invalide`);
+      fin = `${b.annee}-${annuelle ? '12' : pad(b.mois ?? 12)}`;
+      if (fin < debut) return erreur('la fin est antérieure au début');
     }
 
     // Statut
@@ -140,7 +155,7 @@ export function afficherImportProvisions(conteneur) {
       else if (!s.startsWith('acti')) return erreur(`statut « ${statutTxt} » invalide (Active ou Inactive)`);
     }
 
-    return { compte: compte.id, rubrique: rub.id, type, montant, debut, fin, actif };
+    return { compte: compte.id, rubrique: rub.id, type, montant, mois_debut: debut, mois_fin: fin, actif };
   }
 
   // ---------- Lecture du collage ----------
@@ -162,12 +177,13 @@ export function afficherImportProvisions(conteneur) {
       const r = analyserLigne(cellules);
       if (r.erreur) { erreurs.push({ numero, raison: r.erreur }); return; }
 
-      const memeCle = x => x.compte === r.compte && x.rubrique === r.rubrique && chevauche(x, r);
-      if (lignes.some(memeCle)) {
+      if (lignes.some(x => x.compte === r.compte && x.rubrique === r.rubrique && chevauche(x, r))) {
         erreurs.push({ numero, raison: 'même compte, même rubrique et période qui chevauche une ligne précédente' });
         return;
       }
-      lignes.push({ numero, ...r, existe: existantes.some(memeCle) });
+      const existe = existantes.some(x =>
+        x.compte_id === r.compte && x.rubrique_id === r.rubrique && chevauche(x, r));
+      lignes.push({ numero, ...r, existe });
     });
     return { lignes, erreurs };
   }
@@ -213,7 +229,7 @@ export function afficherImportProvisions(conteneur) {
         cellule(chemin(l.rubrique)),
         cellule(libelleType(l.type)),
         cellule(`${euros(l.montant)}${l.type === 'annuelle' ? ' / an' : ' / mois'}`, 'num'),
-        cellule(`${l.debut} → ${l.fin ?? '…'}`),
+        cellule(periodeTexte(l)),
         cellule(l.actif ? 'Active' : 'Inactive'),
         cellule(l.existe ? 'Existe déjà' : 'Nouvelle', l.existe ? 'discret' : 'statut-nouvelle'));
       return tr;
@@ -244,13 +260,15 @@ export function afficherImportProvisions(conteneur) {
     if (analyse.erreurs.length > 0) question += `\n\n${analyse.erreurs.length} ligne(s) en erreur seront ignorées.`;
     if (!confirm(question)) return;
 
+    const anneeDe = t => (t ? Number(t.slice(0, 4)) : null);
     try {
       db.executer('BEGIN');
       for (const l of nouvelles) {
         db.executer(
-          `INSERT INTO provisions (compte_id, rubrique_id, type, montant, annee_debut, annee_fin, actif)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [l.compte, l.rubrique, l.type, l.montant, l.debut, l.fin, l.actif]);
+          `INSERT INTO provisions (compte_id, rubrique_id, type, montant, mois_debut, mois_fin, annee_debut, annee_fin, actif)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [l.compte, l.rubrique, l.type, l.montant, l.mois_debut, l.mois_fin,
+           anneeDe(l.mois_debut), anneeDe(l.mois_fin), l.actif]);
       }
       db.executer('COMMIT');
     } catch (e) {

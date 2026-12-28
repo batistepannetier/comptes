@@ -97,6 +97,15 @@ const MIGRATIONS = [
       actif        INTEGER NOT NULL DEFAULT 1 CHECK (actif IN (0, 1)))`);
     base.run('CREATE INDEX IF NOT EXISTS idx_provisions_compte ON provisions(compte_id, rubrique_id)');
   },
+
+  // v5 → v6 : périodes des provisions au mois (AAAA-MM)
+  base => {
+    const colonnes = base.exec('PRAGMA table_info(provisions)')[0].values.map(v => v[1]);
+    if (!colonnes.includes('mois_debut')) base.run('ALTER TABLE provisions ADD COLUMN mois_debut TEXT');
+    if (!colonnes.includes('mois_fin')) base.run('ALTER TABLE provisions ADD COLUMN mois_fin TEXT');
+    base.run("UPDATE provisions SET mois_debut = annee_debut || '-01' WHERE mois_debut IS NULL");
+    base.run("UPDATE provisions SET mois_fin = annee_fin || '-12' WHERE mois_fin IS NULL AND annee_fin IS NOT NULL");
+  },
 ];
 
 function migrer(base) {
