@@ -60,6 +60,7 @@ export function afficherProvisions(conteneur) {
     return n;
   };
   const chemin = id => noms(id).join(' › ');
+  const nomRubrique = id => parId.get(id)?.nom ?? '?'; // dernier niveau renseigné
   const ancetres = id => {
     const ids = [];
     for (let r = parId.get(id); r; r = parId.get(r.parent_id)) ids.unshift(r.id);
@@ -183,7 +184,7 @@ export function afficherProvisions(conteneur) {
         <table>
           <thead><tr>
             <th>Mois</th><th class="num">Provision</th><th class="num">Dépensé</th>
-            <th class="num">Charge retenue</th><th class="num">Restant</th><th class="num">Libéré</th>
+            <th class="num">Charge retenue</th><th class="num">Restant</th>
           </tr></thead>
           <tbody data-ref="detail"></tbody>
         </table>
@@ -417,28 +418,27 @@ export function afficherProvisions(conteneur) {
   });
   $('aide-analyse').textContent = parAnnee
     ? `Restant ${annee} : pour une annuelle, provision − dépensé tant que l'année n'est pas terminée ; pour une ` +
-      'mensuelle, le mois en cours et les mois à venir. Libéré : reliquats des mois terminés (mensuelle) ou de ' +
-      "l'année terminée (annuelle), qui redeviennent disponibles. Dépassement : dépenses au-delà de la provision."
+      'mensuelle, le mois en cours et les mois à venir. Une période terminée est close (restant à 0). ' +
+      'Dépassement : dépenses au-delà de la provision.'
     : "Restant : ce qu'il reste à dépenser sur le mois (pour une annuelle, la part du mois plafonnée par ce qui " +
-      "reste sur l'année). Libéré : reliquat d'un mois terminé (mensuelle) ou d'une année terminée (annuelle, " +
-      'affiché en décembre).';
+      "reste sur l'année). Un mois terminé est clos (restant à 0).";
 
   // ---------- Liste ----------
   const entetes = parAnnee
     ? [['Compte'], ['Rubrique'], ['Type'], ['Montant', 'num'], ['Période'],
        [`Provision ${annee}`, 'num'], [`Dépensé ${annee}`, 'num'], [`Restant ${annee}`, 'num'],
-       ['Libéré', 'num'], ['Dépassement', 'num'], ['Statut'], ['Actions', 'col-actions']]
+       ['Dépassement', 'num'], ['Statut'], ['Actions', 'col-actions']]
     : [['Compte'], ['Rubrique'], ['Type'], ['Montant', 'num'], ['Période'],
        [`Provision ${MOIS[moisIdx].toLowerCase()} ${annee}`, 'num'], ['Dépensé (mois)', 'num'],
-       ['Restant (mois)', 'num'], ['Libéré (mois)', 'num'], [`Dépensé / prévu ${annee}`, 'num'],
+       ['Restant (mois)', 'num'], [`Dépensé / prévu ${annee}`, 'num'],
        ['Statut'], ['Actions', 'col-actions']];
   $('entetes').replaceChildren(...entetes.map(([texte, classe]) => creer('th', classe, texte)));
   $('vide').hidden = provisions.length > 0;
 
   const valeurs = c => (parAnnee
-    ? [c.prevuAn, c.depenseAn, c.restantAnnee, c.libereAn, c.depassementAn]
-    : [c.prevu[moisIdx], c.depenses[moisIdx], c.restantMois, c.libere[moisIdx]]);
-  const totaux = parAnnee ? [0, 0, 0, 0, 0] : [0, 0, 0, 0];
+    ? [c.prevuAn, c.depenseAn, c.restantAnnee, c.depassementAn]
+    : [c.prevu[moisIdx], c.depenses[moisIdx], c.restantMois]);
+  const totaux = parAnnee ? [0, 0, 0, 0] : [0, 0, 0];
   const totauxAn = { depense: 0, prevu: 0 };
   let nbCalculees = 0;
 
@@ -448,9 +448,11 @@ export function afficherProvisions(conteneur) {
     const tr = document.createElement('tr');
     if (!p.actif || statut(p) === 'Terminée') tr.className = 'inactif';
 
+    const tdRubrique = creer('td', null, nomRubrique(p.rubrique_id));
+    tdRubrique.title = chemin(p.rubrique_id); // chemin complet au survol
     tr.append(
       creer('td', null, nomCompte(p.compte_id)),
-      creer('td', null, chemin(p.rubrique_id)),
+      tdRubrique,
       creer('td', null, libelleType(p.type)),
       creer('td', 'num', `${euros(p.montant)}${suffixe(p)}`),
       creer('td', null, periodeTexte(p)));
@@ -464,8 +466,7 @@ export function afficherProvisions(conteneur) {
           creer('td', 'num', euros(v[0])),
           creer('td', v[1] > v[0] ? 'num negatif' : 'num', euros(v[1])),
           creer('td', v[2] === 0 ? 'num discret' : 'num fort', euros(v[2])),
-          creer('td', 'num discret', euros(v[3])),
-          creer('td', v[4] > 0 ? 'num negatif' : 'num discret', euros(v[4])));
+          creer('td', v[3] > 0 ? 'num negatif' : 'num discret', euros(v[3])));
       } else {
         totauxAn.depense += c.depenseAn;
         totauxAn.prevu += c.prevuAn;
@@ -473,12 +474,11 @@ export function afficherProvisions(conteneur) {
           creer('td', 'num', euros(v[0])),
           creer('td', v[1] > c.charge[moisIdx] ? 'num negatif' : 'num', euros(v[1])),
           creer('td', v[2] === 0 ? 'num discret' : 'num fort', euros(v[2])),
-          creer('td', 'num discret', euros(v[3])),
           creer('td', c.depenseAn > c.prevuAn ? 'num negatif' : 'num',
                 `${euros(c.depenseAn)} / ${euros(c.prevuAn)}`));
       }
     } else {
-      for (let k = 0; k < 5; k++) tr.append(creer('td', 'num discret', '—'));
+      for (let k = 0; k < 4; k++) tr.append(creer('td', 'num discret', '—'));
     }
     tr.append(creer('td', null, statut(p)));
 
@@ -549,8 +549,7 @@ export function afficherProvisions(conteneur) {
 
     if (p.type === 'annuelle') {
       $('resume-detail').textContent = annee < now.annee
-        ? `Année terminée : ${euros(c.depenseAn)} dépensés sur ${euros(p.montant)}, ` +
-          `${euros(c.libereAn)} non consommés et libérés.`
+        ? `Année terminée : ${euros(c.depenseAn)} dépensés sur ${euros(p.montant)}. La provision est close.`
         : `Provision annuelle de ${euros(p.montant)} : ${euros(c.depenseAn)} dépensés, ` +
           (c.depassementAn > 0
             ? `dépassement de ${euros(c.depassementAn)} réparti sur les mois restants.`
@@ -558,8 +557,7 @@ export function afficherProvisions(conteneur) {
     } else {
       $('resume-detail').textContent =
         `Provision mensuelle de ${euros(p.montant)} : ${euros(c.depenseAn)} dépensés sur ${annee}, ` +
-        `reste ${euros(c.restantAnnee)} sur le mois en cours et les mois à venir, ` +
-        `${euros(c.libereAn)} libérés sur les mois terminés.`;
+        `reste ${euros(c.restantAnnee)} sur le mois en cours et les mois à venir.`;
     }
 
     const historique = provisions
@@ -573,7 +571,7 @@ export function afficherProvisions(conteneur) {
       const tr = document.createElement('tr');
       if (surligne && m === moisIdx) tr.className = 'selection';
       if (!c.couvert[m]) {
-        tr.append(creer('td', 'discret', nom), ...Array.from({ length: 5 }, () => creer('td', 'num discret', '—')));
+        tr.append(creer('td', 'discret', nom), ...Array.from({ length: 4 }, () => creer('td', 'num discret', '—')));
         return tr;
       }
       tr.append(
@@ -581,8 +579,7 @@ export function afficherProvisions(conteneur) {
         creer('td', 'num', euros(c.prevu[m])),
         creer('td', c.depenses[m] > c.charge[m] ? 'num negatif' : 'num', euros(c.depenses[m])),
         creer('td', 'num', euros(c.charge[m])),
-        creer('td', 'num', euros(c.restant[m])),
-        creer('td', 'num discret', euros(c.libere[m])));
+        creer('td', 'num', euros(c.restant[m])));
       return tr;
     });
     const total = document.createElement('tr');
@@ -592,8 +589,7 @@ export function afficherProvisions(conteneur) {
       creer('td', 'num', euros(c.prevuAn)),
       creer('td', 'num', euros(c.depenseAn)),
       creer('td', 'num', euros(somme(c.charge))),
-      creer('td', 'num', euros(c.restantAnnee)),
-      creer('td', 'num', euros(c.libereAn)));
+      creer('td', 'num', euros(c.restantAnnee)));
     $('detail').replaceChildren(...lignes, total);
     $('titre-detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
