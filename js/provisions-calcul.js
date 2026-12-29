@@ -65,7 +65,7 @@ function chargerMondes() {
  * Pour chaque provision, renvoie (tableaux de 12 mois, en centimes) :
  *   couvert, prevu, depenses, charge, restant, libere
  * et sur l'année : prevuAn, depenseAn, reporteAn, restantAnnee, libereAn, depassementAn
- * Les dépenses financées par une réserve ne consomment pas les provisions ;
+ * La part d'une dépense prise dans une réserve ne consomme pas les provisions ;
  * un report en réserve consomme la provision annuelle de l'année concernée.
  */
 export function calculerProvisions(annee, moisAnalyse) {
@@ -84,12 +84,14 @@ export function calculerProvisions(annee, moisAnalyse) {
     WHERE actif = 1 AND mois_debut <= ? AND (mois_fin IS NULL OR mois_fin >= ?)`,
     [`${annee}-12`, `${annee}-01`]);
 
-  // Part de chaque opération financée par une réserve (0 à 1)
+  // Anciennes utilisations de réserve reliées à une dépense sans ligne « réserve » : part financée (0 à 1)
   const finance = new Map(db.lire(`
     SELECT m.operation_id AS id, -SUM(m.montant) AS utilise, o.montant_total
     FROM mouvements_reserve m
     JOIN operations o ON o.id = m.operation_id
     WHERE m.type = 'utilisation' AND m.operation_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM lignes_operation x
+                      WHERE x.operation_id = m.operation_id AND x.reserve_id IS NOT NULL)
     GROUP BY m.operation_id, o.montant_total`)
     .map(r => [r.id, r.montant_total === 0 ? 0 : Math.min(1, r.utilise / Math.abs(r.montant_total))]));
 
@@ -110,12 +112,12 @@ export function calculerProvisions(annee, moisAnalyse) {
     index.get(cle).push(p);
   }
 
-  // Chaque ligne va à la provision la plus précise de son monde, active sur son mois
+  // Chaque ligne (hors part prise dans une réserve) va à la provision la plus précise de son monde
   const lignes = db.lire(`
     SELECT l.operation_id, l.rubrique_id, l.montant, l.mois_imputation, o.compte_id
     FROM lignes_operation l
     JOIN operations o ON o.id = l.operation_id
-    WHERE l.mois_imputation BETWEEN ? AND ?`, [`${annee}-01-01`, `${annee}-12-01`]);
+    WHERE l.mois_imputation BETWEEN ? AND ? AND l.reserve_id IS NULL`, [`${annee}-01-01`, `${annee}-12-01`]);
   for (const l of lignes) {
     const w = monde.get(l.compte_id);
     if (!w) continue;

@@ -133,6 +133,22 @@ const MIGRATIONS = [
     base.run('CREATE INDEX IF NOT EXISTS idx_mvt_reserve_operation ON mouvements_reserve(operation_id)');
     base.run('CREATE INDEX IF NOT EXISTS idx_mvt_reserve_provision ON mouvements_reserve(provision_id, annee_provision)');
   },
+
+  // v7 → v8 : dépenses financées (en partie) par une réserve
+  base => {
+    const colonnes = base.exec('PRAGMA table_info(lignes_operation)')[0].values.map(v => v[1]);
+    if (!colonnes.includes('reserve_id')) {
+      // Une ligne avec reserve_id = part de la dépense prise dans la réserve (hors budget du mois)
+      base.run('ALTER TABLE lignes_operation ADD COLUMN reserve_id INTEGER REFERENCES reserves(id) ON DELETE SET NULL');
+    }
+    base.run('CREATE INDEX IF NOT EXISTS idx_lignes_reserve ON lignes_operation(reserve_id)');
+    // Supprimer une dépense supprime aussi son utilisation de réserve (la réserve est re-créditée)
+    base.run(`CREATE TRIGGER IF NOT EXISTS trg_operations_suppr_reserve
+      BEFORE DELETE ON operations
+      BEGIN
+        DELETE FROM mouvements_reserve WHERE operation_id = OLD.id AND type = 'utilisation';
+      END`);
+  },
 ];
 
 function migrer(base) {

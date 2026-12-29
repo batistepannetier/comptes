@@ -4,10 +4,9 @@ import { moisCourant, periodeTexte, disponiblePourReport } from '../provisions-c
 
 const MODE_SAISIE = 'formulaire';
 const TYPES_MOUVEMENT = [
-  { valeur: 'dotation',    libelle: 'Dotation (mise de côté)' },
-  { valeur: 'report',      libelle: "Report d'une provision annuelle" },
-  { valeur: 'utilisation', libelle: 'Utilisation (dépense financée)' },
-  { valeur: 'transfert',   libelle: 'Transfert vers un autre compte' },
+  { valeur: 'dotation',  libelle: 'Dotation (mise de côté)' },
+  { valeur: 'report',    libelle: "Report d'une provision annuelle" },
+  { valeur: 'transfert', libelle: 'Transfert vers un autre compte' },
 ];
 const LIBELLES_COURTS = {
   dotation: 'Dotation', report: 'Report de provision', utilisation: 'Utilisation', transfert: 'Transfert',
@@ -15,7 +14,6 @@ const LIBELLES_COURTS = {
 const LIBELLES_COMPTE = {
   dotation: "Compte où l'argent est mis de côté",
   report: "Compte où l'argent reste",
-  utilisation: 'Compte qui finance',
   transfert: 'Depuis le compte',
 };
 
@@ -71,7 +69,6 @@ export function afficherReserves(conteneur) {
     for (let r = parId.get(id); r; r = parId.get(r.parent_id)) ids.unshift(r.id);
     return ids;
   };
-  const descendants = id => [id, ...(parId.get(id)?.enfants ?? []).flatMap(e => descendants(e.id))];
   // Rubriques utilisables pour une opération (actives, sans sous-rubrique active)
   const feuilles = [...parId.values()]
     .filter(r => r.actif && !r.enfants.some(e => e.actif))
@@ -155,6 +152,10 @@ export function afficherReserves(conteneur) {
           <label>Niveau 2 (facultatif) <select data-ref="n2"></select></label>
           <label>Niveau 3 (facultatif) <select data-ref="n3"></select></label>
         </div>
+        <p class="discret aide">
+          La rubrique liée permet d'utiliser la réserve lors de la saisie d'une dépense de cette rubrique
+          (ou de ses sous-rubriques), et de proposer la provision à reporter.
+        </p>
         <div class="boutons-form">
           <button type="submit" data-ref="valider">Créer</button>
           <button type="button" class="secondaire" data-ref="annuler" hidden>Annuler</button>
@@ -191,9 +192,6 @@ export function afficherReserves(conteneur) {
           <label data-ref="bloc-annee">Année de la provision
             <input data-ref="mvt-annee" type="number" min="2000" max="2100">
           </label>
-          <label data-ref="bloc-operation" class="pleine">Dépense financée (facultatif)
-            <select data-ref="mvt-operation"></select>
-          </label>
           <label><span data-ref="libelle-compte">Compte</span> <select data-ref="mvt-compte"></select></label>
           <label data-ref="bloc-destination">Vers le compte <select data-ref="mvt-destination"></select></label>
           <label>Montant (€) <input data-ref="mvt-montant" type="text" inputmode="decimal" placeholder="1200,00"></label>
@@ -218,6 +216,10 @@ export function afficherReserves(conteneur) {
           <button type="submit">Enregistrer le mouvement</button>
         </div>
       </form>
+      <p class="discret aide">
+        Pour utiliser l'argent de la réserve, saisis la dépense dans « Nouvelle dépense » :
+        la réserve y est proposée automatiquement pour les rubriques concernées.
+      </p>
       <h3>Historique</h3>
       <p class="message" data-ref="vide-mvt" hidden>Aucun mouvement pour l'instant.</p>
       <div class="defilement">
@@ -436,21 +438,6 @@ export function afficherReserves(conteneur) {
     if (provisionLiee) $('mvt-provision').value = String(provisionLiee.id);
     $('mvt-annee').value = String(now.mois === 11 ? now.annee : now.annee - 1);
 
-    // Dépenses de la rubrique liée, pas encore reliées à une réserve
-    const ids = ouverte.rubrique_id ? descendants(ouverte.rubrique_id) : null;
-    const operations = db.lire(`
-      SELECT o.id, o.compte_id, o.date_banque, o.libelle_bancaire, o.montant_total, o.statut
-      FROM operations o
-      WHERE o.montant_total < 0
-        AND o.compte_id IN (SELECT id FROM comptes WHERE type <> 'Externe')
-        ${ids ? `AND o.id IN (SELECT operation_id FROM lignes_operation WHERE rubrique_id IN (${ids.map(() => '?').join(',')}))` : ''}
-        AND o.id NOT IN (SELECT operation_id FROM mouvements_reserve WHERE operation_id IS NOT NULL)
-      ORDER BY COALESCE(o.date_banque, '9999-12-31') DESC, o.id DESC
-      LIMIT 100`, ids ?? []);
-    $('mvt-operation').append(option('', '— Aucune —'), ...operations.map(o => option(String(o.id),
-      `${o.date_banque ? dateFr(o.date_banque) : 'prévue'} — ${o.libelle_bancaire ?? 'Sans libellé'} — ` +
-      `${euros(-o.montant_total)} (${nomCompte(o.compte_id)})`)));
-
     // Virement bancaire associé à un transfert
     for (const ref of ['vir-rub-deb', 'vir-rub-cred']) {
       $(ref).append(option('', 'Choisir…'), ...feuilles.map(f => option(String(f.id), f.chemin)));
@@ -490,22 +477,19 @@ export function afficherReserves(conteneur) {
       const type = $('mvt-type').value;
       $('bloc-provision').hidden = type !== 'report';
       $('bloc-annee').hidden = type !== 'report';
-      $('bloc-operation').hidden = type !== 'utilisation';
       $('bloc-destination').hidden = type !== 'transfert';
       $('bloc-virement').hidden = type !== 'transfert';
       $('libelle-compte').textContent = LIBELLES_COMPTE[type];
-      const depuisReserve = type === 'utilisation' || type === 'transfert';
+      const depuisReserve = type === 'transfert';
       remplirComptes($('mvt-compte'),
         depuisReserve ? comptesActifs.filter(c => soldeSur(c.id) > 0) : comptesActifs, depuisReserve);
       if (type === 'transfert') remplirComptes($('mvt-destination'), comptesActifs, true);
       $('mvt-montant').value = '';
       $('mvt-libelle').value = '';
       $('mvt-date').value = aujourdhui();
-      $('mvt-operation').value = '';
       $('aide-mvt').textContent = {
         dotation: "Tu marques une partie de l'argent de ce compte comme appartenant à la réserve.",
         report: '',
-        utilisation: 'Relie la dépense si elle existe : elle ne consommera plus la provision de sa rubrique.',
         transfert: 'La réserve change de compte. Le virement bancaire peut être créé en même temps.',
       }[type];
       majVirement();
@@ -514,15 +498,6 @@ export function afficherReserves(conteneur) {
     $('mvt-type').addEventListener('change', majMvt);
     $('mvt-provision').addEventListener('change', majReport);
     $('mvt-annee').addEventListener('change', majReport);
-
-    $('mvt-operation').addEventListener('change', () => {
-      const o = operations.find(x => x.id === Number($('mvt-operation').value));
-      if (!o) return;
-      $('mvt-montant').value = montantPourSaisie(-o.montant_total);
-      $('mvt-date').value = o.date_banque ?? aujourdhui();
-      $('mvt-libelle').value = o.libelle_bancaire ?? '';
-      if (soldeSur(o.compte_id) > 0) $('mvt-compte').value = String(o.compte_id);
-    });
 
     // Une opération bancaire (et sa ligne) d'un côté du virement ; renvoie son id
     function insererCote(compteId, montant, libelle, rubrique, statut, date) {
@@ -570,15 +545,6 @@ export function afficherReserves(conteneur) {
             `INSERT INTO mouvements_reserve (reserve_id, compte_id, date, type, montant, libelle, provision_id, annee_provision)
              VALUES (?, ?, ?, 'report', ?, ?, ?, ?)`,
             [ouverte.id, compteId, date, montant, libelle, p.id, a]);
-        } else if (type === 'utilisation') {
-          if (montant > soldeSur(compteId)) {
-            return message(`La réserve ne contient que ${euros(soldeSur(compteId))} sur ${nomCompte(compteId)}.`, 'erreur');
-          }
-          const operationId = Number($('mvt-operation').value) || null;
-          db.executer(
-            `INSERT INTO mouvements_reserve (reserve_id, compte_id, date, type, montant, libelle, operation_id)
-             VALUES (?, ?, ?, 'utilisation', ?, ?, ?)`,
-            [ouverte.id, compteId, date, -montant, libelle, operationId]);
         } else {
           // Transfert : mouvements de réserve + (si demandé) virement bancaire entre les deux comptes
           const destination = Number($('mvt-destination').value);
@@ -635,6 +601,7 @@ export function afficherReserves(conteneur) {
       let type = m.type === 'report' && m.annee_provision
         ? `${LIBELLES_COURTS.report} ${m.annee_provision}` : LIBELLES_COURTS[m.type];
       if (m.type === 'transfert' && m.operation_id) type += ' + virement';
+      if (m.type === 'utilisation' && m.operation_id) type += ' (dépense)';
       tr.append(
         creer('td', null, dateFr(m.date)),
         creer('td', null, type),
@@ -655,6 +622,12 @@ export function afficherReserves(conteneur) {
   }
 
   async function supprimerMouvement(m) {
+    // Une utilisation liée à une dépense se supprime avec la dépense
+    if (m.type === 'utilisation' && m.operation_id) {
+      return message('Cette utilisation est liée à une dépense : supprime la dépense (dans « Nouvelle dépense » ' +
+                     'ou « Suivi des opérations ») et la réserve sera re-créditée automatiquement.', 'erreur');
+    }
+
     if (!m.transfert_id) {
       if (!confirm("Supprimer ce mouvement ?\n\nAucune opération bancaire n'est touchée.")) return;
       try {

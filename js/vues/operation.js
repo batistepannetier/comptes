@@ -19,6 +19,7 @@ const memo = { compte: '', sens: '-1', statut: 'realisee', date: '', mode: 'oper
 const aujourdhui = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-JJ, heure locale
 const moisDe = iso => (iso || aujourdhui()).slice(0, 7);         // '2026-11-06' → '2026-11'
 const moisFr = m => `${m.slice(5, 7)}/${m.slice(0, 4)}`;          // '2026-11' → '11/2026'
+
 function decalerMois(mois, n) {
   const [a, m] = mois.split('-').map(Number);
   const d = new Date(a, m - 1 + n, 1);
@@ -93,6 +94,7 @@ export function afficherOperation(conteneur) {
   const nomCompte = id => compteParId.get(id)?.nom ?? '?';
   const estExterne = id => compteParId.get(id)?.type === TYPE_EXTERNE;
   const libelleCompte = c => (c.type === TYPE_EXTERNE ? `${c.nom} (externe)` : c.nom);
+
   // Comptes qui peuvent payer : les tiens d'abord, puis les comptes externes (avances)
   const payeurs = [...tousComptes.filter(c => c.type !== TYPE_EXTERNE),
                    ...tousComptes.filter(c => c.type === TYPE_EXTERNE)];
@@ -117,6 +119,23 @@ export function afficherOperation(conteneur) {
   }
   rapides.sort((a, b) => a.libelle.localeCompare(b.libelle, 'fr', { sensitivity: 'base' }));
 
+  // Réserves actives reliées à une rubrique, avec leur argent disponible par compte
+  const reserves = new Map();
+  for (const x of db.lire(`
+    SELECT r.id, r.nom, r.rubrique_id, m.compte_id, SUM(m.montant) AS solde
+    FROM reserves r
+    JOIN mouvements_reserve m ON m.reserve_id = r.id
+    WHERE r.actif = 1 AND r.rubrique_id IS NOT NULL
+    GROUP BY r.id, m.compte_id
+    HAVING SUM(m.montant) > 0`)) {
+    if (!reserves.has(x.id)) {
+      reserves.set(x.id, { id: x.id, nom: x.nom, rubrique_id: x.rubrique_id, parCompte: new Map(), solde: 0 });
+    }
+    const r = reserves.get(x.id);
+    r.parCompte.set(x.compte_id, x.solde);
+    r.solde += x.solde;
+  }
+
   // Étapes d'une dette : un compte externe passe toujours par son compte pivot
   // Renvoie [[débiteur, créancier], …] ou null si le compte externe n'a pas de pivot
   function etapesDette(debiteur, crediteur) {
@@ -134,6 +153,7 @@ export function afficherOperation(conteneur) {
   let lignes = [];      // répartition : { mois, texte }
   let rembs = [];       // remboursements : { type, source, compteId, texte, date, auto }
   let compteur = 0;
+  let resAuto = true;   // le montant pris dans la réserve suit automatiquement la dépense
 
   conteneur.innerHTML = `
     <p><a href="#/" class="retour">← Retour à l'accueil</a></p>
@@ -152,7 +172,6 @@ export function afficherOperation(conteneur) {
           </label>
           <ul class="resultats-rapides" data-ref="resultats-rapides" aria-live="polite" hidden></ul>
         </div>
-
         <div class="grille">
           <label>Compte (payé par) <select data-ref="compte"></select></label>
           <label>Sens
@@ -165,7 +184,6 @@ export function afficherOperation(conteneur) {
           <label>Statut <select data-ref="statut"></select></label>
           <label>Date banque <input data-ref="date" type="date"></label>
         </div>
-
         <h3>Rubrique</h3>
         <div class="grille">
           <label>Niveau 1 <select data-ref="n1"></select></label>
@@ -175,14 +193,25 @@ export function afficherOperation(conteneur) {
             <input data-ref="detail" type="text" maxlength="200" placeholder="Glace canal Saint-Martin">
           </label>
         </div>
-
+        <div data-ref="bloc-reserve" hidden>
+          <h3>Utiliser une réserve</h3>
+          <p class="discret aide" data-ref="aide-reserve"></p>
+          <div class="grille">
+            <label class="case"><input type="checkbox" data-ref="res-utiliser"> Prendre l'argent dans une réserve</label>
+            <label>Réserve <select data-ref="res-reserve"></select></label>
+            <label>Argent réservé sur le compte <select data-ref="res-compte"></select></label>
+            <label>Montant pris dans la réserve (€)
+              <input data-ref="res-montant" type="text" inputmode="decimal" placeholder="0,00">
+            </label>
+          </div>
+          <p class="reste erreur" data-ref="alerte-reserve" hidden></p>
+        </div>
         <h3>Répartition par mois</h3>
         <div data-ref="lignes"></div>
         <div class="pied-lignes">
           <button type="button" class="petit secondaire" data-ref="ajout-ligne">+ Ajouter un mois</button>
           <span data-ref="reste" class="reste" aria-live="polite"></span>
         </div>
-
         <div data-ref="bloc-remb">
           <h3>Remboursements attendus</h3>
           <p class="reste succes" data-ref="aide-externe" hidden></p>
@@ -199,7 +228,6 @@ export function afficherOperation(conteneur) {
           <datalist id="liste-organismes"></datalist>
           <datalist id="liste-personnes"></datalist>
         </div>
-
         <div class="boutons-form">
           <button type="submit">Enregistrer</button>
           <button type="button" class="secondaire" data-ref="vider">Vider le formulaire</button>
@@ -227,6 +255,7 @@ export function afficherOperation(conteneur) {
   for (const s of STATUTS) $('statut').append(option(s.valeur, s.libelle));
   conteneur.querySelector('#liste-organismes').append(...ORGANISMES.map(o => option(o, o)));
   conteneur.querySelector('#liste-personnes').append(...personnes.map(p => option(p, p)));
+
   $('compte').value = payeurs.some(c => String(c.id) === memo.compte) ? memo.compte : '';
   $('sens').value = memo.sens;
   $('statut').value = memo.statut;
@@ -257,13 +286,9 @@ export function afficherOperation(conteneur) {
   }
   $('statut').addEventListener('change', majStatut);
 
-  // Avec un seul mois, la ligne reprend automatiquement le montant total
+  // La part réserve et la ligne unique suivent le montant total
   $('montant').addEventListener('input', () => {
-    if (lignes.length === 1 && lignes[0].auto) {
-      lignes[0].texte = $('montant').value;
-      lignes[0].champMontant.value = lignes[0].texte;
-    }
-    majReste();
+    majChampsReserve(); // met aussi à jour la ligne unique et le reste à répartir
     majRembAuto();
     majNet();
   });
@@ -280,13 +305,13 @@ export function afficherOperation(conteneur) {
       $('aide-externe').textContent = `Dépense avancée par ${nomCompte(payeur)} : indique ci-dessous ` +
         'le ou les comptes qui la prennent en charge, pour la totalité du montant.';
     }
+    majReserve();
   }
   $('sens').addEventListener('change', majSens);
   $('compte').addEventListener('change', () => { majSens(); dessinerRembs(); });
 
   // ---------- Rubriques en cascade ----------
   const selectsRubrique = [$('n1'), $('n2'), $('n3')];
-
   function majCascade() {
     let liste = racines;
     selectsRubrique.forEach((s, k) => {
@@ -308,6 +333,7 @@ export function afficherOperation(conteneur) {
     rubriqueIds = rubriqueIds.slice(0, k);
     if (s.value) rubriqueIds.push(Number(s.value));
     majCascade();
+    majReserve();
   }));
 
   // Rubrique utilisable = la dernière choisie, si elle n'a pas de sous-rubrique
@@ -316,20 +342,104 @@ export function afficherOperation(conteneur) {
     return r && r.actif && r.enfants.length === 0 ? r.id : null;
   }
 
+  // ---------- Réserve ----------
+  // Réserves dont la rubrique est la rubrique choisie ou l'une de ses rubriques parentes
+  function reservesEligibles() {
+    const feuille = rubriqueFeuille();
+    const payeur = Number($('compte').value);
+    if (!feuille || $('sens').value !== '-1' || estExterne(payeur)) return [];
+    const chaine = ancetres(feuille);
+    return [...reserves.values()].filter(r => chaine.includes(r.rubrique_id));
+  }
+  const reserveChoisie = () => reserves.get(Number($('res-reserve').value)) ?? null;
+  const utiliseReserve = () => !$('bloc-reserve').hidden && $('res-utiliser').checked;
+  const montantReserve = () => (utiliseReserve() ? (lireMontant($('res-montant').value) ?? 0) : 0);
+
+  function majReserve() {
+    const eligibles = reservesEligibles();
+    $('bloc-reserve').hidden = eligibles.length === 0;
+    if (eligibles.length === 0) {
+      $('res-utiliser').checked = false;
+    } else {
+      const avant = $('res-reserve').value;
+      $('res-reserve').replaceChildren(...eligibles.map(r => option(String(r.id), `${r.nom} (${euros(r.solde)})`)));
+      if (eligibles.some(r => String(r.id) === avant)) $('res-reserve').value = avant;
+      $('aide-reserve').textContent = (eligibles.length === 1
+        ? `Cette rubrique a de l'argent en réserve : « ${eligibles[0].nom} » (${euros(eligibles[0].solde)}). `
+        : `Cette rubrique a de l'argent dans ${eligibles.length} réserves. `) +
+        'La part prise dans la réserve ne compte pas sur le budget du mois ; le reste se répartit ci-dessous.';
+      majComptesReserve();
+    }
+    majChampsReserve();
+  }
+
+  function majComptesReserve() {
+    const r = reserveChoisie();
+    const avant = $('res-compte').value;
+    const comptesR = r ? [...r.parCompte] : [];
+    $('res-compte').replaceChildren(...comptesR.map(([id, solde]) =>
+      option(String(id), `${nomCompte(id)} (${euros(solde)})`)));
+    const payeur = $('compte').value;
+    if (comptesR.some(([id]) => String(id) === avant)) $('res-compte').value = avant;
+    else if (comptesR.some(([id]) => String(id) === payeur)) $('res-compte').value = payeur;
+  }
+
+  function majChampsReserve() {
+    const actif = utiliseReserve();
+    for (const ref of ['res-reserve', 'res-compte', 'res-montant']) $(ref).disabled = !actif;
+    if (!actif) {
+      $('res-montant').value = '';
+      resAuto = true;
+    } else if (resAuto) {
+      const r = reserveChoisie();
+      const dispo = r?.parCompte.get(Number($('res-compte').value)) ?? 0;
+      const total = lireMontant($('montant').value) ?? 0;
+      const part = Math.min(total, dispo);
+      $('res-montant').value = part > 0 ? montantPourSaisie(part) : '';
+    }
+    // Avertissement si la réserve est placée sur un autre compte que le compte payeur
+    const compteRes = Number($('res-compte').value);
+    const payeur = Number($('compte').value);
+    const autreCompte = actif && compteRes && payeur && compteRes !== payeur;
+    $('alerte-reserve').hidden = !autreCompte;
+    if (autreCompte) {
+      $('alerte-reserve').textContent = `La réserve est placée sur ${nomCompte(compteRes)} alors que la dépense ` +
+        `est payée par ${nomCompte(payeur)} : pense à faire un transfert de réserve avec virement ` +
+        '(page Réserves) pour que l\'argent suive.';
+    }
+    majLigneAuto();
+    majReste();
+  }
+  $('res-utiliser').addEventListener('change', () => { resAuto = true; majChampsReserve(); });
+  $('res-reserve').addEventListener('change', () => { resAuto = true; majComptesReserve(); majChampsReserve(); });
+  $('res-compte').addEventListener('change', () => { resAuto = true; majChampsReserve(); });
+  $('res-montant').addEventListener('input', () => { resAuto = false; majLigneAuto(); majReste(); });
+
   // ---------- Répartition par mois ----------
   const nouvelleLigne = () => ({
     cle: ++compteur, texte: '', mois: moisDe($('date').value), auto: true, moisAuto: true,
   });
 
+  // Avec un seul mois, la ligne reprend automatiquement le montant restant (hors part réserve)
+  function majLigneAuto() {
+    if (lignes.length !== 1 || !lignes[0].auto) return;
+    const total = lireMontant($('montant').value);
+    if (total === null) {
+      lignes[0].texte = $('montant').value;
+    } else {
+      const reste = total - montantReserve();
+      lignes[0].texte = reste > 0 ? montantPourSaisie(reste) : '';
+    }
+    if (lignes[0].champMontant) lignes[0].champMontant.value = lignes[0].texte;
+  }
+
   function blocLigne(l, i) {
     const bloc = creer('div', 'ligne');
-
     const mois = document.createElement('input');
     mois.type = 'month';
     mois.value = l.mois;
     mois.addEventListener('change', () => { l.mois = mois.value; l.moisAuto = false; });
     l.champMois = mois;
-
     const montant = document.createElement('input');
     montant.type = 'text';
     montant.inputMode = 'decimal';
@@ -337,12 +447,10 @@ export function afficherOperation(conteneur) {
     montant.value = l.texte;
     montant.addEventListener('input', () => { l.texte = montant.value; l.auto = false; majReste(); });
     l.champMontant = montant;
-
     const actions = creer('div', 'actions-ligne');
     actions.append(
       bouton('Échelonner…', 'petit secondaire', () => echelonner(i)),
       bouton('Retirer', 'petit danger', () => retirer(i)));
-
     bloc.append(champ("Mois d'imputation", mois), champ('Montant (€)', montant), actions);
     return bloc;
   }
@@ -357,17 +465,29 @@ export function afficherOperation(conteneur) {
     const afficher = (texte, classe) => { zone.textContent = texte; zone.className = `reste ${classe}`; };
     const total = lireMontant($('montant').value);
     if (total === null) return afficher('Montant total invalide.', 'erreur');
-
+    const part = montantReserve();
+    const aRepartir = total - part;
+    if (aRepartir < 0) return afficher('La part prise dans la réserve dépasse le montant.', 'erreur');
     let somme = 0;
     for (const l of lignes) {
       const m = lireMontant(l.texte);
       if (m === null) return afficher('Un montant mensuel est invalide.', 'erreur');
       somme += m;
     }
-    const ecart = total - somme;
-    if (ecart === 0) afficher(total === 0 ? '' : '✓ Répartition complète', 'succes');
-    else if (ecart > 0) afficher(`Reste à répartir : ${euros(ecart)}`, 'erreur');
-    else afficher(`Répartition supérieure au montant de ${euros(-ecart)}`, 'erreur');
+    const ecart = aRepartir - somme;
+    if (ecart === 0) {
+      let texte = '';
+      if (total !== 0) {
+        if (part > 0 && aRepartir === 0) texte = '✓ Entièrement financée par la réserve';
+        else if (part > 0) texte = `✓ Répartition complète (${euros(part)} pris dans la réserve)`;
+        else texte = '✓ Répartition complète';
+      }
+      afficher(texte, 'succes');
+    } else if (ecart > 0) {
+      afficher(`Reste à répartir : ${euros(ecart)}`, 'erreur');
+    } else {
+      afficher(`Répartition supérieure au montant à répartir de ${euros(-ecart)}`, 'erreur');
+    }
   }
 
   function echelonner(i) {
@@ -375,12 +495,10 @@ export function afficherOperation(conteneur) {
     const total = lireMontant(l.texte);
     if (!total) return message(`Mois ${i + 1} : saisis d'abord le montant à échelonner.`, 'erreur');
     if (!/^\d{4}-\d{2}$/.test(l.mois)) return message(`Mois ${i + 1} : choisis le premier mois.`, 'erreur');
-
     const reponse = prompt(`Répartir ${euros(total)} sur combien de mois, à partir de ${moisFr(l.mois)} ?`, '12');
     if (reponse === null) return;
     const n = Number(reponse);
     if (!Number.isInteger(n) || n < 2 || n > 120) return message('Indique un nombre de mois entre 2 et 120.', 'erreur');
-
     const part = Math.trunc(total / n);
     const mensualites = Array.from({ length: n }, (_, k) => ({
       cle: ++compteur,
@@ -401,7 +519,7 @@ export function afficherOperation(conteneur) {
   }
 
   $('ajout-ligne').addEventListener('click', () => {
-    const total = lireMontant($('montant').value) ?? 0;
+    const total = (lireMontant($('montant').value) ?? 0) - montantReserve();
     const somme = lignes.reduce((s, l) => s + (lireMontant(l.texte) ?? 0), 0);
     lignes.forEach(l => { l.auto = false; });
     const derniere = lignes[lignes.length - 1];
@@ -419,7 +537,6 @@ export function afficherOperation(conteneur) {
 
   function blocRemb(r, i) {
     const bloc = creer('div', 'ligne ligne-remb');
-
     const type = document.createElement('select');
     type.append(option('organisme', 'Organisme / employeur'),
                 option('personne', 'Une personne'),
@@ -527,12 +644,14 @@ export function afficherOperation(conteneur) {
     if (!rubriqueIds.every(x => parId.get(x)?.actif)) rubriqueIds = [];
     majCascade();
     if (!rubriqueFeuille()) avertissements.push("sa rubrique n'est plus utilisable, choisis-la à nouveau");
-    $('detail').value = r.detail ?? '';
 
+    $('detail').value = r.detail ?? '';
     $('montant').value = r.montant !== null ? montantPourSaisie(r.montant) : '';
     lignes = [nouvelleLigne()];
     lignes[0].texte = $('montant').value;
     dessinerLignes();
+    resAuto = true;
+    majReserve();
 
     rembs = r.rembs.map(x => ({
       cle: ++compteur,
@@ -629,9 +748,9 @@ export function afficherOperation(conteneur) {
       [compteId, statut, montant, statut === 'prevue' ? montant : null, date, libelle, MODE_SAISIE, lieeA]);
     const id = db.lire('SELECT last_insert_rowid() AS id')[0].id;
     lignesMois.forEach((l, i) => db.executer(
-      `INSERT INTO lignes_operation (operation_id, rubrique_id, montant, libelle_detail, mois_imputation, ordre)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [id, rubrique, l.montant, detail, l.mois, i + 1]));
+      `INSERT INTO lignes_operation (operation_id, rubrique_id, montant, libelle_detail, mois_imputation, ordre, reserve_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [id, rubrique, l.montant, detail, l.mois, i + 1, l.reserveId ?? null]));
     return id;
   }
 
@@ -654,18 +773,38 @@ export function afficherOperation(conteneur) {
     if (statut === 'realisee' && !date) return message('La date banque est obligatoire pour une opération réalisée.', 'erreur');
     if (!rubrique) return message("Choisis la rubrique jusqu'au dernier niveau.", 'erreur');
 
-    // Répartition par mois
-    const mensuel = [];
-    let somme = 0;
-    for (const [i, l] of lignes.entries()) {
-      const montant = lireMontant(l.texte);
-      if (!montant) return message(`Mois ${i + 1} : montant invalide.`, 'erreur');
-      if (!/^\d{4}-\d{2}$/.test(l.mois)) return message(`Mois ${i + 1} : mois d'imputation manquant.`, 'erreur');
-      somme += montant;
-      mensuel.push({ montant, mois: `${l.mois}-01` });
+    // Part de la dépense prise dans une réserve
+    let reserve = null;
+    if (sens === -1 && utiliseReserve()) {
+      const r = reserveChoisie();
+      const compteRes = Number($('res-compte').value);
+      const part = lireMontant($('res-montant').value);
+      if (!r || !compteRes) return message('Choisis la réserve et le compte où elle est placée.', 'erreur');
+      if (!part || part < 0) return message('Montant pris dans la réserve invalide.', 'erreur');
+      if (part > total) return message('La part prise dans la réserve dépasse le montant de la dépense.', 'erreur');
+      const dispo = r.parCompte.get(compteRes) ?? 0;
+      if (part > dispo) {
+        return message(`La réserve « ${r.nom} » ne contient que ${euros(dispo)} sur ${nomCompte(compteRes)}.`, 'erreur');
+      }
+      reserve = { id: r.id, nom: r.nom, compteId: compteRes, montant: part };
     }
-    if (somme !== total) {
-      return message(`La répartition (${euros(somme)}) ne correspond pas au montant (${euros(total)}).`, 'erreur');
+    const aRepartir = total - (reserve?.montant ?? 0);
+    const moisReserve = `${moisDe(date)}-01`;
+
+    // Répartition par mois (hors part prise dans la réserve)
+    const mensuel = [];
+    if (aRepartir > 0) {
+      let somme = 0;
+      for (const [i, l] of lignes.entries()) {
+        const montant = lireMontant(l.texte);
+        if (!montant) return message(`Mois ${i + 1} : montant invalide.`, 'erreur');
+        if (!/^\d{4}-\d{2}$/.test(l.mois)) return message(`Mois ${i + 1} : mois d'imputation manquant.`, 'erreur');
+        somme += montant;
+        mensuel.push({ montant, mois: `${l.mois}-01` });
+      }
+      if (somme !== aRepartir) {
+        return message(`La répartition (${euros(somme)}) ne correspond pas au montant à répartir (${euros(aRepartir)}).`, 'erreur');
+      }
     }
 
     // Remboursements (dépense uniquement)
@@ -703,10 +842,12 @@ export function afficherOperation(conteneur) {
     }
 
     // Les remboursements sont imputés sur les mêmes mois que la dépense, au prorata
-    const poids = mensuel.map(l => l.montant);
+    // (sur le mois de la dépense si elle est entièrement financée par la réserve)
+    const basesRemb = mensuel.length > 0 ? mensuel : [{ montant: total, mois: moisReserve }];
+    const poids = basesRemb.map(l => l.montant);
     const lignesRemb = (montant, signe) =>
       repartir(montant, poids)
-        .map((p, k) => ({ montant: signe * p, mois: mensuel[k].mois }))
+        .map((p, k) => ({ montant: signe * p, mois: basesRemb[k].mois }))
         .filter(l => l.montant !== 0);
 
     // Une dette = deux opérations reliées : −X chez le débiteur, +X chez le créancier
@@ -721,11 +862,18 @@ export function afficherOperation(conteneur) {
 
     try {
       db.executer('BEGIN');
+      const lignesDepense = mensuel.map(l => ({ montant: sens * l.montant, mois: l.mois }));
+      if (reserve) lignesDepense.push({ montant: -reserve.montant, mois: moisReserve, reserveId: reserve.id });
       const id = inserer({
         compteId, statut, montant: sens * total, date, libelle: null, lieeA: null, rubrique, detail,
-        lignesMois: mensuel.map(l => ({ montant: sens * l.montant, mois: l.mois })),
+        lignesMois: lignesDepense,
       });
-
+      if (reserve) {
+        db.executer(
+          `INSERT INTO mouvements_reserve (reserve_id, compte_id, date, type, montant, libelle, operation_id)
+           VALUES (?, ?, ?, 'utilisation', ?, ?, ?)`,
+          [reserve.id, reserve.compteId, date ?? aujourdhui(), -reserve.montant, detail ?? chemin(rubrique), id]);
+      }
       for (const r of aRembourser) {
         const commun = { statut: r.statut, date: r.date, lieeA: id, rubrique, detail };
         if (r.type === 'organisme' || r.type === 'personne') {
@@ -746,14 +894,18 @@ export function afficherOperation(conteneur) {
 
     Object.assign(memo, { compte: String(compteId), sens: String(sens), statut, date: date ?? memo.date });
     const surMois = mensuel.length > 1 ? `, sur ${mensuel.length} mois` : '';
+    const avecReserve = reserve ? `, dont ${euros(reserve.montant)} pris dans la réserve « ${reserve.nom} »` : '';
     const avecRemb = aRembourser.length > 0 ? `, avec ${aRembourser.length} remboursement(s)` : '';
-    await sauvegarder(`Opération de ${euros(sens * total)} enregistrée${surMois}${avecRemb}.`);
+    await sauvegarder(`Opération de ${euros(sens * total)} enregistrée${surMois}${avecReserve}${avecRemb}.`);
   });
 
   // ---------- Dernières opérations (hors remboursements et virements entre comptes) ----------
   const recentes = db.lire(`
     SELECT o.id, o.date_banque, o.statut, o.montant_total, o.compte_id, c.nom AS compte,
-           (SELECT COUNT(*) FROM lignes_operation l WHERE l.operation_id = o.id) AS nb_mois,
+           (SELECT COUNT(*) FROM lignes_operation l
+             WHERE l.operation_id = o.id AND l.reserve_id IS NULL) AS nb_mois,
+           (SELECT -SUM(l.montant) FROM lignes_operation l
+             WHERE l.operation_id = o.id AND l.reserve_id IS NOT NULL) AS par_reserve,
            (SELECT l.rubrique_id FROM lignes_operation l WHERE l.operation_id = o.id
              ORDER BY l.ordre LIMIT 1) AS rubrique_id,
            (SELECT l.libelle_detail FROM lignes_operation l WHERE l.operation_id = o.id
@@ -777,12 +929,13 @@ export function afficherOperation(conteneur) {
     }
     let question = `Supprimer l'opération de ${euros(o.montant_total)} du ${dateFr(o.date_banque)} (${o.compte}) ?`;
     if (o.nb_liees > 0) question += `\n\nSes ${o.nb_liees} opération(s) de remboursement seront aussi supprimées.`;
+    if (o.par_reserve) question += `\n\nLes ${euros(o.par_reserve)} pris dans la réserve y seront remis.`;
     if (!confirm(`${question}\n\nCette action est irréversible.`)) return;
     try {
       db.executer('BEGIN');
       db.executer('UPDATE operations SET contrepartie_id = NULL WHERE operation_liee_id = ?', [o.id]);
       db.executer('DELETE FROM operations WHERE operation_liee_id = ?', [o.id]);
-      db.executer('DELETE FROM operations WHERE id = ?', [o.id]); // les lignes suivent (ON DELETE CASCADE)
+      db.executer('DELETE FROM operations WHERE id = ?', [o.id]); // lignes et utilisation de réserve suivent
       db.executer('COMMIT');
     } catch (e) {
       try { db.executer('ROLLBACK'); } catch { /* aucune transaction en cours */ }
@@ -807,13 +960,13 @@ export function afficherOperation(conteneur) {
       liees.get(r.operation_liee_id).push(r);
     }
   }
-  const libelleStatut = v => STATUTS.find(s => s.valeur === v)?.libelle ?? v;
 
+  const libelleStatut = v => STATUTS.find(s => s.valeur === v)?.libelle ?? v;
   for (const o of recentes) {
     const tr = document.createElement('tr');
     let rubrique = o.rubrique_id ? chemin(o.rubrique_id) : '—';
     if (o.nb_mois > 1) rubrique += ` (sur ${o.nb_mois} mois)`;
-
+    if (o.par_reserve) rubrique += ` · ${euros(o.par_reserve)} pris en réserve`;
     for (const valeur of [dateFr(o.date_banque), o.compte, rubrique, o.detail ?? '—']) {
       tr.append(creer('td', null, valeur));
     }
@@ -821,7 +974,6 @@ export function afficherOperation(conteneur) {
       creer('td', o.montant_total < 0 ? 'num negatif' : 'num', euros(o.montant_total)),
       creer('td', 'num', o.rembourse ? euros(o.rembourse) : '—'),
       creer('td', null, libelleStatut(o.statut)));
-
     const tdActions = creer('td', 'col-actions');
     tdActions.append(bouton('Supprimer', 'petit danger', () => supprimerOperation(o)));
     tr.append(tdActions);
@@ -845,7 +997,6 @@ export function afficherOperation(conteneur) {
 
   // ---------- Choix du formulaire ----------
   afficherFormTransfert($('bloc-transfert'), sauvegarder);
-
   function majMode() {
     const transfert = memo.mode === 'transfert';
     $('form').hidden = transfert;
@@ -864,6 +1015,7 @@ export function afficherOperation(conteneur) {
   majStatut();
   lignes = [nouvelleLigne()];
   dessinerLignes();
+  majReserve();
   dessinerRembs();
   majMode();
   // Curseur directement dans la recherche de dépense rapide
