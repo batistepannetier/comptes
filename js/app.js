@@ -11,6 +11,7 @@ import { afficherRapides } from './vues/rapides.js';
 import { afficherImportRapides } from './vues/import-rapides.js';
 import { afficherProvisions } from './vues/provisions.js';
 import { afficherImportProvisions } from './vues/import-provisions.js';
+import { afficherReserves } from './vues/reserves.js';
 
 const ROUTES = {
   '': afficherAccueil,
@@ -24,6 +25,7 @@ const ROUTES = {
   'rapides/import': afficherImportRapides,
   'provisions': afficherProvisions,
   'provisions/import': afficherImportProvisions,
+  'reserves': afficherReserves,
 };
 
 const routeCourante = () => location.hash.replace(/^#\/?/, '');

@@ -11,6 +11,7 @@ const FONCTIONS = [
   { icone: '🔁', titre: 'Remboursements entre comptes',  lien: '#/virements' },
   { icone: '⚡', titre: 'Gérer les dépenses rapides',    lien: '#/rapides' },
   { icone: '🐷', titre: 'Gérer les provisions',          lien: '#/provisions' },
+  { icone: '🧺', titre: 'Gérer les réserves',            lien: '#/reserves' },
   { icone: '📥', titre: 'Importer un relevé bancaire',   lien: null },
   { icone: '📅', titre: 'Préparer une nouvelle année',   lien: null },
 ];

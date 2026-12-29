@@ -63,13 +63,10 @@ function chargerMondes() {
  * Calcule toutes les provisions actives sur une année.
  * moisAnalyse : 0 à 11, le mois pour lequel on calcule « restantMois ».
  * Pour chaque provision, renvoie (tableaux de 12 mois, en centimes) :
- *   couvert  : le mois est-il dans la période de la provision ?
- *   prevu    : provision du mois
- *   depenses : dépenses nettes imputées sur le mois
- *   charge   : coût retenu pour le mois (lissé pour une annuelle)
- *   restant  : provision encore disponible (0 une fois la période terminée)
- *   libere   : reliquat non dépensé, libéré à la fin du mois (mensuelle) ou de l'année (annuelle, en décembre)
- * et sur l'année : prevuAn, depenseAn, restantAnnee, libereAn, depassementAn
+ *   couvert, prevu, depenses, charge, restant, libere
+ * et sur l'année : prevuAn, depenseAn, reporteAn, restantAnnee, libereAn, depassementAn
+ * Les dépenses financées par une réserve ne consomment pas les provisions ;
+ * un report en réserve consomme la provision annuelle de l'année concernée.
  */
 export function calculerProvisions(annee, moisAnalyse) {
   const now = moisCourant();
@@ -87,6 +84,22 @@ export function calculerProvisions(annee, moisAnalyse) {
     WHERE actif = 1 AND mois_debut <= ? AND (mois_fin IS NULL OR mois_fin >= ?)`,
     [`${annee}-12`, `${annee}-01`]);
 
+  // Part de chaque opération financée par une réserve (0 à 1)
+  const finance = new Map(db.lire(`
+    SELECT m.operation_id AS id, -SUM(m.montant) AS utilise, o.montant_total
+    FROM mouvements_reserve m
+    JOIN operations o ON o.id = m.operation_id
+    WHERE m.type = 'utilisation' AND m.operation_id IS NOT NULL
+    GROUP BY m.operation_id, o.montant_total`)
+    .map(r => [r.id, r.montant_total === 0 ? 0 : Math.min(1, r.utilise / Math.abs(r.montant_total))]));
+
+  // Reports en réserve du non-consommé de l'année
+  const reports = new Map(db.lire(`
+    SELECT provision_id AS id, SUM(montant) AS total
+    FROM mouvements_reserve
+    WHERE type = 'report' AND annee_provision = ? AND provision_id IS NOT NULL
+    GROUP BY provision_id`, [annee]).map(r => [r.id, r.total]));
+
   // Plusieurs provisions possibles par compte et rubrique (une par période)
   const index = new Map();
   for (const p of provisions) {
@@ -99,18 +112,20 @@ export function calculerProvisions(annee, moisAnalyse) {
 
   // Chaque ligne va à la provision la plus précise de son monde, active sur son mois
   const lignes = db.lire(`
-    SELECT l.rubrique_id, l.montant, l.mois_imputation, o.compte_id
+    SELECT l.operation_id, l.rubrique_id, l.montant, l.mois_imputation, o.compte_id
     FROM lignes_operation l
     JOIN operations o ON o.id = l.operation_id
     WHERE l.mois_imputation BETWEEN ? AND ?`, [`${annee}-01-01`, `${annee}-12-01`]);
   for (const l of lignes) {
     const w = monde.get(l.compte_id);
     if (!w) continue;
+    const montant = Math.round(l.montant * (1 - (finance.get(l.operation_id) ?? 0)));
+    if (montant === 0) continue;
     const m = Number(l.mois_imputation.slice(5, 7)) - 1;
     for (let r = l.rubrique_id; r != null; r = parents.get(r)) {
       const p = index.get(`${w}|${r}`)?.find(q => q.couvert[m]);
       if (p) {
-        p.depenses[m] -= l.montant; // une dépense (négative) devient un montant dépensé positif
+        p.depenses[m] -= montant; // une dépense (négative) devient un montant dépensé positif
         break;
       }
     }
@@ -121,6 +136,7 @@ export function calculerProvisions(annee, moisAnalyse) {
     p.depenseAn = somme(d);
     p.restant = Array(12).fill(0);
     p.libere = Array(12).fill(0);
+    p.reporteAn = 0;
 
     if (p.type === 'mensuelle') {
       p.prevu = p.couvert.map(c => (c ? p.montant : 0));
@@ -135,6 +151,7 @@ export function calculerProvisions(annee, moisAnalyse) {
       p.restantAnnee = somme(p.restant);
       p.depassementAn = somme(d.map((x, m) => (p.couvert[m] ? Math.max(0, x - p.montant) : 0)));
     } else {
+      p.reporteAn = reports.get(p.id) ?? 0;
       p.prevu = partager(p.montant, 12);
       p.charge = [...p.prevu];
       const exces = p.depenseAn - p.montant;
@@ -142,7 +159,7 @@ export function calculerProvisions(annee, moisAnalyse) {
         const parts = partager(exces, 12 - debutRestant);
         parts.forEach((x, k) => { p.charge[debutRestant + k] += x; });
       }
-      const nonConsomme = Math.max(0, p.montant - p.depenseAn);
+      const nonConsomme = Math.max(0, p.montant - p.depenseAn - p.reporteAn);
       if (anneeClose) {
         p.libere[11] = nonConsomme; // année terminée : la provision disparaît
         p.restantAnnee = 0;
@@ -159,6 +176,16 @@ export function calculerProvisions(annee, moisAnalyse) {
     p.restantMois = p.restant[moisAnalyse];
   }
   return provisions;
+}
+
+/**
+ * Montant d'une provision annuelle encore reportable en réserve pour une année :
+ * année terminée → non-consommé libéré ; année en cours ou future → restant de l'année.
+ */
+export function disponiblePourReport(provisionId, annee) {
+  const p = calculerProvisions(annee, 0).find(q => q.id === provisionId);
+  if (!p || p.type !== 'annuelle') return 0;
+  return annee < moisCourant().annee ? p.libereAn : p.restantAnnee;
 }
 
 /**

@@ -106,6 +106,33 @@ const MIGRATIONS = [
     base.run("UPDATE provisions SET mois_debut = annee_debut || '-01' WHERE mois_debut IS NULL");
     base.run("UPDATE provisions SET mois_fin = annee_fin || '-12' WHERE mois_fin IS NULL AND annee_fin IS NOT NULL");
   },
+
+  // v6 → v7 : réserves (argent mis de côté et fléché) et leurs mouvements
+  base => {
+    base.run(`CREATE TABLE IF NOT EXISTS reserves (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      nom          TEXT    NOT NULL UNIQUE,
+      rubrique_id  INTEGER REFERENCES rubriques(id) ON DELETE SET NULL,
+      objectif     INTEGER CHECK (objectif IS NULL OR objectif > 0),
+      note         TEXT,
+      actif        INTEGER NOT NULL DEFAULT 1 CHECK (actif IN (0, 1)))`);
+    base.run(`CREATE TABLE IF NOT EXISTS mouvements_reserve (
+      id               INTEGER PRIMARY KEY AUTOINCREMENT,
+      reserve_id       INTEGER NOT NULL REFERENCES reserves(id) ON DELETE CASCADE,
+      compte_id        INTEGER NOT NULL REFERENCES comptes(id),
+      date             TEXT    NOT NULL,
+      type             TEXT    NOT NULL CHECK (type IN ('dotation', 'report', 'utilisation', 'transfert')),
+      montant          INTEGER NOT NULL CHECK (montant <> 0),
+      libelle          TEXT,
+      provision_id     INTEGER REFERENCES provisions(id) ON DELETE SET NULL,
+      annee_provision  INTEGER,
+      operation_id     INTEGER REFERENCES operations(id) ON DELETE SET NULL,
+      transfert_id     INTEGER)`);
+    base.run('CREATE INDEX IF NOT EXISTS idx_mvt_reserve ON mouvements_reserve(reserve_id)');
+    base.run('CREATE INDEX IF NOT EXISTS idx_mvt_reserve_compte ON mouvements_reserve(compte_id)');
+    base.run('CREATE INDEX IF NOT EXISTS idx_mvt_reserve_operation ON mouvements_reserve(operation_id)');
+    base.run('CREATE INDEX IF NOT EXISTS idx_mvt_reserve_provision ON mouvements_reserve(provision_id, annee_provision)');
+  },
 ];
 
 function migrer(base) {
