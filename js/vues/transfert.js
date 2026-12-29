@@ -18,6 +18,7 @@ const TYPES_VIREMENT = [
 
 const aujourdhui = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-JJ
 const moisFr = iso => `${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+
 function decalerMois(mois, n) {
   const [a, m] = mois.split('-').map(Number);
   const d = new Date(a, m - 1 + n, 1);
@@ -30,6 +31,9 @@ function option(valeur, texte) {
   o.textContent = texte;
   return o;
 }
+
+// Type « Externe » reconnu quelle que soit la casse ou les espaces
+const typeEstExterne = type => normaliser(String(type ?? '')).trim() === normaliser(TYPE_EXTERNE);
 
 // Rubriques feuilles actives (utilisables) + recherche par chemin
 function chargerFeuilles() {
@@ -52,20 +56,44 @@ function chargerFeuilles() {
   return { feuilles, trouver };
 }
 
+// Tous les comptes actifs + tous les comptes externes (même s'ils ne sont pas marqués actifs)
+function chargerComptes() {
+  const tous = db.lire('SELECT id, nom, type, actif, ordre_affichage FROM comptes');
+  return tous
+    .map(c => ({ ...c, externe: typeEstExterne(c.type) }))
+    .filter(c => c.actif || c.externe)
+    .sort((a, b) => (a.externe - b.externe)
+      || ((a.ordre_affichage ?? 0) - (b.ordre_affichage ?? 0))
+      || a.nom.localeCompare(b.nom, 'fr', { sensitivity: 'base' }));
+}
+
+// Liste déroulante groupée : « Mes comptes » puis « Comptes externes »
+function remplirComptes(select, comptes) {
+  select.append(option('', '— Choisir —'));
+  const groupes = [['Mes comptes', comptes.filter(c => !c.externe)],
+                   ['Comptes externes', comptes.filter(c => c.externe)]];
+  for (const [titre, liste] of groupes) {
+    if (!liste.length) continue;
+    const g = document.createElement('optgroup');
+    g.label = titre;
+    g.append(...liste.map(c => option(String(c.id), c.externe ? `${c.nom} (externe)` : c.nom)));
+    select.append(g);
+  }
+}
+
 // Dessine le formulaire dans « conteneur » ; « sauvegarder(texte) » enregistre le fichier et redessine l'écran
 export function afficherFormTransfert(conteneur, sauvegarder) {
   const { feuilles, trouver } = chargerFeuilles();
-  const comptes = db.lire(
-    'SELECT id, nom, type FROM comptes WHERE actif = 1 ORDER BY type = ?, ordre_affichage, nom', [TYPE_EXTERNE]);
+  const comptes = chargerComptes();
   const compteParId = new Map(comptes.map(c => [c.id, c]));
   const nom = id => compteParId.get(id)?.nom ?? '?';
-  const estExterne = id => compteParId.get(id)?.type === TYPE_EXTERNE;
-  const libelleCompte = c => (c.type === TYPE_EXTERNE ? `${c.nom} (externe)` : c.nom);
+  const estExterne = id => compteParId.get(id)?.externe === true;
 
   conteneur.innerHTML = `
     <p class="discret aide">
-      Contribution au Compte Commun, virement ponctuel… Le virement reste prévu jusqu'à son règlement
-      dans « Remboursements entre comptes ». Côté compte externe, aucune rubrique n'est nécessaire.
+      Contribution au Compte Commun (y compris depuis un compte externe), virement ponctuel…
+      Le virement reste prévu jusqu'à son règlement dans « Remboursements entre comptes ».
+      Côté compte externe, aucune rubrique n'est nécessaire.
     </p>
     <form data-ref="t-form" novalidate>
       <label>Type <select data-ref="t-type"></select></label>
@@ -79,12 +107,12 @@ export function afficherFormTransfert(conteneur, sauvegarder) {
       <label>Détail <input data-ref="t-detail" type="text" maxlength="200"></label>
       <div class="boutons-form"><button type="submit">Enregistrer le virement</button></div>
     </form>`;
+
   const $ = ref => conteneur.querySelector(`[data-ref="${ref}"]`);
 
   $('t-type').append(...TYPES_VIREMENT.map(t => option(t.valeur, t.titre)));
-  for (const ref of ['t-deb', 't-cred']) {
-    $(ref).append(option('', '— Choisir —'), ...comptes.map(c => option(String(c.id), libelleCompte(c))));
-  }
+  remplirComptes($('t-deb'), comptes);
+  remplirComptes($('t-cred'), comptes);
   for (const ref of ['t-rub-deb', 't-rub-cred']) {
     $(ref).append(option('', 'Choisir…'), ...feuilles.map(f => option(String(f.id), f.chemin)));
   }
@@ -97,11 +125,10 @@ export function afficherFormTransfert(conteneur, sauvegarder) {
     for (const [refCompte, refRub, cote] of cotes) {
       const externe = estExterne(Number($(refCompte).value));
       $(refRub).disabled = externe;
-      if (externe) $(refRub).value = '';
-      else if ((appliquerType || !$(refRub).value) && t.cote !== undefined) $(refRub).value = '';
-      if (!externe && (appliquerType || !$(refRub).value) && t[cote]) {
+      if (externe) { $(refRub).value = ''; continue; }
+      if ((appliquerType || !$(refRub).value) && t[cote]) {
         $(refRub).value = String(trouver(t[cote]) ?? '');
-      } else if (!externe && appliquerType && !t[cote]) {
+      } else if (appliquerType && !t[cote]) {
         $(refRub).value = '';
       }
     }
@@ -139,6 +166,7 @@ export function afficherFormTransfert(conteneur, sauvegarder) {
     const detail = $('t-detail').value.trim() || null;
 
     if (!deb || !cred || deb === cred) return message('Choisis deux comptes différents.', 'erreur');
+    if (estExterne(deb) && estExterne(cred)) return message('Au moins un des deux comptes doit être un de tes comptes.', 'erreur');
     if (!montant || montant < 0) return message('Saisis un montant positif (exemple : 800,00).', 'erreur');
     if (!/^\d{4}-\d{2}$/.test(mois)) return message('Choisis le premier mois.', 'erreur');
     if (!Number.isInteger(nb) || nb < 1 || nb > 24) return message('Indique un nombre de mois entre 1 et 24.', 'erreur');
@@ -161,6 +189,7 @@ export function afficherFormTransfert(conteneur, sauvegarder) {
       try { db.executer('ROLLBACK'); } catch { /* aucune transaction en cours */ }
       return message(`Création impossible : ${e.message}`, 'erreur');
     }
+
     await sauvegarder(`${nb} virement(s) de ${euros(montant)} enregistré(s) : ${nom(deb)} → ${nom(cred)}. ` +
                       'À régler dans « Remboursements entre comptes ».');
   });
