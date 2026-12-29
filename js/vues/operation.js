@@ -93,6 +93,7 @@ function chargerRubriques() {
 //   { compteId, sens, montant, date, mois, rubriqueId, detail, libelleBancaire,
 //     onEnregistre: async texte => …, onAnnuler: () => … }
 // Compte, sens, montant, statut et date banque viennent de la banque et sont verrouillés.
+// Le libellé de la banque est gardé en note ; le détail de l'opération est celui saisi.
 export function afficherOperation(conteneur, integration = null) {
   const modeSaisie = integration ? 'import' : MODE_SAISIE;
   const { racines, parId, chemin, ancetres } = chargerRubriques();
@@ -902,9 +903,13 @@ export function afficherOperation(conteneur, integration = null) {
       const lignesDepense = mensuel.map(l => ({ montant: sens * l.montant, mois: l.mois }));
       if (reserve) lignesDepense.push({ montant: -reserve.montant, mois: moisReserve, reserveId: reserve.id });
       const id = inserer({
-        compteId, statut, montant: sens * total, date, libelle: integration?.libelleBancaire ?? null,
+        compteId, statut, montant: sens * total, date, libelle: null,
         lieeA: null, rubrique, detail, lignesMois: lignesDepense,
       });
+      // Import bancaire : le libellé de la banque est gardé en note, le détail reste celui saisi
+      if (integration?.libelleBancaire) {
+        db.executer('UPDATE operations SET note = ? WHERE id = ?', [integration.libelleBancaire, id]);
+      }
       if (reserve) {
         db.executer(
           `INSERT INTO mouvements_reserve (reserve_id, compte_id, date, type, montant, libelle, operation_id)
@@ -1065,7 +1070,7 @@ export function afficherOperation(conteneur, integration = null) {
   dessinerRembs();
   majMode();
 
-  // Curseur directement dans la recherche de dépense rapide (ou sur la rubrique en intégration)
+  // Curseur directement dans la recherche de dépense rapide (ou sur le détail en intégration)
   if (integration) $('detail').focus();
   else if (memo.mode === 'operation') $('recherche-rapide').focus();
 }

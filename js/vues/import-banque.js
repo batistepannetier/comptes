@@ -282,6 +282,7 @@ export function afficherImportBanque(conteneur) {
         Les lignes avec une rubrique reconnue sont cochées. « Opération prévue » : la ligne peut pointer
         une opération déjà prévue (remboursement mutuelle…) au lieu d'en créer une nouvelle.
         « Détailler… » ouvre la saisie complète (plusieurs mois, réserve, remboursements).
+        Après « Intégrer », les lignes non cochées sont abandonnées.
       </p>
       <p class="message" data-ref="aucune" hidden>Toutes les lignes de ce relevé sont déjà dans la base.</p>
       <div class="defilement">
@@ -653,7 +654,7 @@ export function afficherImportBanque(conteneur) {
       mois: l.mois,
       rubriqueId: rubriqueDuChoix(l),
       detail: l.detail,
-      libelleBancaire: l.libelle,
+      libelleBancaire: l.libelle, // gardé en note : le détail de l'opération reste celui saisi
       onEnregistre: async texte => {
         etat.detailCle = null;
         try {
@@ -687,10 +688,11 @@ export function afficherImportBanque(conteneur) {
        WHERE id = ?`, [l.date, l.montant, l.libelle, opId]);
   }
 
+  // Le détail saisi devient le détail de l'opération ; le libellé de la banque est seulement gardé en note
   function creerOperation(l) {
     db.executer(
-      `INSERT INTO operations (compte_id, statut, montant_total, montant_estime, date_banque, libelle_bancaire, mode_saisie)
-       VALUES (?, 'realisee', ?, NULL, ?, ?, 'import')`, [compteId, l.montant, l.date, l.libelle]);
+      `INSERT INTO operations (compte_id, statut, montant_total, montant_estime, date_banque, mode_saisie, note)
+       VALUES (?, 'realisee', ?, NULL, ?, 'import', ?)`, [compteId, l.montant, l.date, l.libelle]);
     const id = db.lire('SELECT last_insert_rowid() AS id')[0].id;
     db.executer(
       `INSERT INTO lignes_operation (operation_id, rubrique_id, montant, libelle_detail, mois_imputation, ordre)
@@ -715,9 +717,11 @@ export function afficherImportBanque(conteneur) {
     }
     const nbPointees = pointees.size;
     const nbCreees = cochees.length - nbPointees;
+    const nbAbandonnees = etat.lignes.filter(l => !l.doublon && !l.coche).length;
     let question = `Intégrer ${cochees.length} ligne(s) sur ${comptes.find(c => c.id === compteId)?.nom ?? 'le compte'} ?`;
     if (nbCreees > 0) question += `\n\n• ${nbCreees} nouvelle(s) opération(s)`;
     if (nbPointees > 0) question += `\n• ${nbPointees} opération(s) prévue(s) passée(s) en réalisée(s)`;
+    if (nbAbandonnees > 0) question += `\n\n${nbAbandonnees} ligne(s) non cochée(s) seront abandonnées.`;
     if (!confirm(question)) return;
     try {
       db.executer('BEGIN');
@@ -730,7 +734,11 @@ export function afficherImportBanque(conteneur) {
       try { db.executer('ROLLBACK'); } catch { /* aucune transaction en cours */ }
       return message(`Intégration impossible : ${e.message}`, 'erreur');
     }
-    for (const l of cochees) l.pointage = undefined;
+    // Le relevé est traité : les lignes non intégrées sont oubliées
+    etat.lignes = [];
+    etat.fichier = '';
+    etat.regleCle = null;
+    etat.detailCle = null;
     try {
       await db.enregistrer();
       message(`${cochees.length} ligne(s) intégrée(s) : ${nbCreees} créée(s), ${nbPointees} pointée(s).`, 'succes');
