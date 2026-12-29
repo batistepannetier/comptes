@@ -90,11 +90,6 @@ export function afficherFormTransfert(conteneur, sauvegarder) {
   const estExterne = id => compteParId.get(id)?.externe === true;
 
   conteneur.innerHTML = `
-    <p class="discret aide">
-      Contribution au Compte Commun (y compris depuis un compte externe), virement ponctuel…
-      Le virement reste prévu jusqu'à son règlement dans « Remboursements entre comptes ».
-      Côté compte externe, aucune rubrique n'est nécessaire.
-    </p>
     <form data-ref="t-form" novalidate>
       <label>Type <select data-ref="t-type"></select></label>
       <label>Qui paie <select data-ref="t-deb"></select></label>

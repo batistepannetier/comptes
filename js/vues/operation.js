@@ -165,6 +165,14 @@ export function afficherOperation(conteneur, integration = null) {
   let resAuto = true;   // le montant pris dans la réserve suit automatiquement la dépense
 
   conteneur.innerHTML = `
+    <style>
+      .form-operation .grille-rubrique { grid-template-columns: repeat(3, minmax(150px, 1fr)) minmax(200px, 2fr); }
+      @media (max-width: 900px) {
+        .form-operation .grille-rubrique { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+      }
+      .form-operation .pied-lignes.a-droite { justify-content: flex-end; }
+      .form-operation [data-ref="lignes"], .form-operation [data-ref="bloc-remb"] { margin-top: 14px; }
+    </style>
     <p data-ref="retour"><a href="#/" class="retour">← Retour à l'accueil</a></p>
     <section>
       <h2 data-ref="titre">Nouvelle opération</h2>
@@ -193,12 +201,11 @@ export function afficherOperation(conteneur, integration = null) {
           <label>Statut <select data-ref="statut"></select></label>
           <label>Date banque <input data-ref="date" type="date"></label>
         </div>
-        <h3>Rubrique</h3>
-        <div class="grille">
+        <div class="grille grille-rubrique">
           <label>Niveau 1 <select data-ref="n1"></select></label>
           <label>Niveau 2 <select data-ref="n2"></select></label>
           <label>Niveau 3 <select data-ref="n3"></select></label>
-          <label class="pleine">Détail
+          <label>Détail
             <input data-ref="detail" type="text" maxlength="200" placeholder="Glace canal Saint-Martin">
           </label>
         </div>
@@ -215,20 +222,12 @@ export function afficherOperation(conteneur, integration = null) {
           </div>
           <p class="reste erreur" data-ref="alerte-reserve" hidden></p>
         </div>
-        <h3>Répartition par mois</h3>
         <div data-ref="lignes"></div>
-        <div class="pied-lignes">
-          <button type="button" class="petit secondaire" data-ref="ajout-ligne">+ Ajouter un mois</button>
+        <div class="pied-lignes a-droite">
           <span data-ref="reste" class="reste" aria-live="polite"></span>
         </div>
         <div data-ref="bloc-remb">
-          <h3>Remboursements attendus</h3>
           <p class="reste succes" data-ref="aide-externe" hidden></p>
-          <p class="discret aide">
-            Sécu, mutuelle, note de frais, une personne (ta mère, un ami…) ou un autre compte
-            (Compte Commun, ta conjointe…). Une dette avec un compte externe passe automatiquement
-            par son compte pivot. Sans date banque, le remboursement est enregistré comme prévu.
-          </p>
           <div data-ref="rembs"></div>
           <div class="pied-lignes">
             <button type="button" class="petit secondaire" data-ref="ajout-remb">+ Ajouter un remboursement</button>
@@ -295,7 +294,6 @@ export function afficherOperation(conteneur, integration = null) {
     $('statut').value = memo.statut;
     $('date').value = memo.date || aujourdhui();
   }
-
   if (!payeurs.some(c => c.type !== TYPE_EXTERNE)) {
     message("Aucun compte actif : crée d'abord un compte dans « Gérer les comptes ».", 'erreur');
   }
@@ -348,7 +346,6 @@ export function afficherOperation(conteneur, integration = null) {
 
   // ---------- Rubriques en cascade ----------
   const selectsRubrique = [$('n1'), $('n2'), $('n3')];
-
   function majCascade() {
     let liste = racines;
     selectsRubrique.forEach((s, k) => {
@@ -366,7 +363,6 @@ export function afficherOperation(conteneur, integration = null) {
       liste = choisi ? choisi.enfants : null;
     });
   }
-
   selectsRubrique.forEach((s, k) => s.addEventListener('change', () => {
     rubriqueIds = rubriqueIds.slice(0, k);
     if (s.value) rubriqueIds.push(Number(s.value));
@@ -389,7 +385,6 @@ export function afficherOperation(conteneur, integration = null) {
     const chaine = ancetres(feuille);
     return [...reserves.values()].filter(r => chaine.includes(r.rubrique_id));
   }
-
   const reserveChoisie = () => reserves.get(Number($('res-reserve').value)) ?? null;
   const utiliseReserve = () => !$('bloc-reserve').hidden && $('res-utiliser').checked;
   const montantReserve = () => (utiliseReserve() ? (lireMontant($('res-montant').value) ?? 0) : 0);
@@ -449,7 +444,6 @@ export function afficherOperation(conteneur, integration = null) {
     majLigneAuto();
     majReste();
   }
-
   $('res-utiliser').addEventListener('change', () => { resAuto = true; majChampsReserve(); });
   $('res-reserve').addEventListener('change', () => { resAuto = true; majComptesReserve(); majChampsReserve(); });
   $('res-compte').addEventListener('change', () => { resAuto = true; majChampsReserve(); });
@@ -559,20 +553,6 @@ export function afficherOperation(conteneur, integration = null) {
     dessinerLignes();
   }
 
-  $('ajout-ligne').addEventListener('click', () => {
-    const total = (lireMontant($('montant').value) ?? 0) - montantReserve();
-    const somme = lignes.reduce((s, l) => s + (lireMontant(l.texte) ?? 0), 0);
-    lignes.forEach(l => { l.auto = false; });
-    const derniere = lignes[lignes.length - 1];
-    const l = nouvelleLigne();
-    l.auto = false;
-    l.moisAuto = false;
-    if (derniere && /^\d{4}-\d{2}$/.test(derniere.mois)) l.mois = decalerMois(derniere.mois, 1); // mois suivant
-    if (total - somme > 0) l.texte = montantPourSaisie(total - somme); // pré-remplit le reste
-    lignes.push(l);
-    dessinerLignes();
-  });
-
   // ---------- Remboursements ----------
   const LIBELLES_SOURCE = { organisme: 'Organisme', personne: 'Personne', compte: 'Compte' };
 
@@ -584,7 +564,6 @@ export function afficherOperation(conteneur, integration = null) {
                 option('compte', 'Un autre compte'));
     type.value = r.type;
     type.addEventListener('change', () => { r.type = type.value; dessinerRembs(); });
-
     let source;
     if (r.type === 'organisme' || r.type === 'personne') {
       source = document.createElement('input');
@@ -604,7 +583,6 @@ export function afficherOperation(conteneur, integration = null) {
       source.value = r.compteId;
       source.addEventListener('change', () => { r.compteId = source.value; });
     }
-
     const montant = document.createElement('input');
     montant.type = 'text';
     montant.inputMode = 'decimal';
@@ -612,12 +590,10 @@ export function afficherOperation(conteneur, integration = null) {
     montant.value = r.texte;
     montant.addEventListener('input', () => { r.texte = montant.value; r.auto = false; majRembAuto(); majNet(); });
     r.champMontant = montant;
-
     const date = document.createElement('input');
     date.type = 'date';
     date.value = r.date;
     date.addEventListener('change', () => { r.date = date.value; });
-
     bloc.append(
       champ('Remboursé par', type),
       champ(LIBELLES_SOURCE[r.type], source),
@@ -1044,7 +1020,6 @@ export function afficherOperation(conteneur, integration = null) {
 
   // ---------- Choix du formulaire ----------
   if (!integration) afficherFormTransfert($('bloc-transfert'), sauvegarder);
-
   function majMode() {
     const transfert = !integration && memo.mode === 'transfert';
     $('form').hidden = transfert;
