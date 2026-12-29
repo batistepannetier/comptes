@@ -54,10 +54,11 @@ export function afficherAccueil(conteneur) {
     <style>
       .tuile.tuile-compacte { flex-direction: row; flex-wrap: wrap; justify-content: center; align-items: center;
                               text-align: center; gap: 6px; padding: 10px 12px; min-height: 0; }
+      .tuiles.tuiles-centrees { display: flex; flex-wrap: wrap; justify-content: center; }
+      .tuiles.tuiles-centrees .tuile { flex: 0 1 240px; }
     </style>
     <section>
-      <h2>Fonctions principales</h2>
-      <div class="tuiles" data-ref="tuiles-principales"></div>
+      <div class="tuiles tuiles-centrees" data-ref="tuiles-principales"></div>
     </section>
     <section>
       <h2>Soldes actuels</h2>
@@ -65,7 +66,6 @@ export function afficherAccueil(conteneur) {
       <div class="groupes" data-ref="groupes"></div>
     </section>
     <section>
-      <h2>Autres fonctions</h2>
       <div class="tuiles" data-ref="tuiles"></div>
     </section>`;
 
