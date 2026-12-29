@@ -2,19 +2,24 @@ import * as db from '../db.js';
 import { euros } from '../outils.js';
 import { calculerResteAVivre } from '../provisions-calcul.js';
 
+// Fonctions les plus utilisées : zone en haut de la page
 // lien: null = fonction pas encore développée
-const FONCTIONS = [
-  { icone: '🏦', titre: 'Gérer les comptes',             lien: '#/comptes' },
-  { icone: '🗂️', titre: 'Gérer les rubriques',           lien: '#/rubriques' },
-  { icone: '✍️', titre: 'Nouvelle dépense',              lien: '#/operation' },
-  { icone: '🔎', titre: 'Suivi des opérations',          lien: '#/suivi' },
-  { icone: '🔁', titre: 'Remboursements entre comptes',  lien: '#/virements' },
-  { icone: '⚡', titre: 'Gérer les dépenses rapides',    lien: '#/rapides' },
-  { icone: '🐷', titre: 'Gérer les provisions',          lien: '#/provisions' },
-  { icone: '🧺', titre: 'Gérer les réserves',            lien: '#/reserves' },
-  { icone: '📥', titre: 'Importer un relevé bancaire',   lien: '#/import-banque' },
-  { icone: '🔗', titre: 'Correspondances de libellés',   lien: '#/correspondances' },
-  { icone: '📅', titre: 'Préparer une nouvelle année',   lien: '#/annee' },
+const FONCTIONS_PRINCIPALES = [
+  { titre: 'Nouvelle dépense',              lien: '#/operation' },
+  { titre: 'Importer un relevé bancaire',   lien: '#/import-banque' },
+  { titre: 'Suivi des opérations',          lien: '#/suivi' },
+  { titre: 'Remboursements entre comptes',  lien: '#/virements' },
+];
+
+// Autres fonctions : zone en bas de la page
+const AUTRES_FONCTIONS = [
+  { titre: 'Gérer les comptes',             lien: '#/comptes' },
+  { titre: 'Gérer les rubriques',           lien: '#/rubriques' },
+  { titre: 'Gérer les dépenses rapides',    lien: '#/rapides' },
+  { titre: 'Gérer les provisions',          lien: '#/provisions' },
+  { titre: 'Gérer les réserves',            lien: '#/reserves' },
+  { titre: 'Correspondances de libellés',   lien: '#/correspondances' },
+  { titre: 'Préparer une nouvelle année',   lien: '#/annee' },
 ];
 
 function creer(balise, classe, texte) {
@@ -33,16 +38,34 @@ function carte(compte, principal) {
   return div;
 }
 
+// Bouton de fonction : sans icône, texte centré, hauteur réduite
+function tuile(f) {
+  const t = creer(f.lien ? 'a' : 'div', f.lien ? 'tuile tuile-compacte' : 'tuile tuile-compacte bientot');
+  if (f.lien) t.href = f.lien;
+  else t.setAttribute('aria-disabled', 'true');
+  t.append(creer('strong', null, f.titre));
+  if (!f.lien) t.append(creer('span', 'badge', 'Bientôt'));
+  return t;
+}
+
 export function afficherAccueil(conteneur) {
   // Structure fixe uniquement : les données sont insérées avec textContent
   conteneur.innerHTML = `
+    <style>
+      .tuile.tuile-compacte { flex-direction: row; flex-wrap: wrap; justify-content: center; align-items: center;
+                              text-align: center; gap: 6px; padding: 10px 12px; min-height: 0; }
+    </style>
+    <section>
+      <h2>Fonctions principales</h2>
+      <div class="tuiles" data-ref="tuiles-principales"></div>
+    </section>
     <section>
       <h2>Soldes actuels</h2>
       <p class="message" data-ref="vide" hidden>Aucun compte actif. Commence par « Gérer les comptes ».</p>
       <div class="groupes" data-ref="groupes"></div>
     </section>
     <section>
-      <h2>Fonctions</h2>
+      <h2>Autres fonctions</h2>
       <div class="tuiles" data-ref="tuiles"></div>
     </section>`;
 
@@ -78,6 +101,7 @@ export function afficherAccueil(conteneur) {
   if (orphelins.comptes.length > 0) liste.push(orphelins);
 
   $('vide').hidden = liste.length > 0;
+
   for (const g of liste) {
     const total = g.comptes.reduce((somme, c) => somme + c.solde, 0);
     const bloc = creer('div', g.orphelin ? 'groupe orphelin' : 'groupe');
@@ -107,14 +131,6 @@ export function afficherAccueil(conteneur) {
   }
 
   // Tuiles
-  for (const f of FONCTIONS) {
-    const tuile = creer(f.lien ? 'a' : 'div', f.lien ? 'tuile' : 'tuile bientot');
-    if (f.lien) tuile.href = f.lien;
-    else tuile.setAttribute('aria-disabled', 'true');
-    const icone = creer('span', 'icone', f.icone);
-    icone.setAttribute('aria-hidden', 'true');
-    tuile.append(icone, creer('strong', null, f.titre));
-    if (!f.lien) tuile.append(creer('span', 'badge', 'Bientôt'));
-    $('tuiles').append(tuile);
-  }
+  for (const f of FONCTIONS_PRINCIPALES) $('tuiles-principales').append(tuile(f));
+  for (const f of AUTRES_FONCTIONS) $('tuiles').append(tuile(f));
 }
