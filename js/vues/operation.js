@@ -505,6 +505,7 @@ export function afficherOperation(conteneur, integration = null) {
     const afficher = (texte, classe) => { zone.textContent = texte; zone.className = `reste ${classe}`; };
     const total = lireMontant($('montant').value);
     if (total === null) return afficher('Montant total invalide.', 'erreur');
+    if (total < 0) return afficher('Saisis un montant positif : le sens est donné par « Dépense / Revenu ».', 'erreur');
     const part = montantReserve();
     const aRepartir = total - part;
     if (aRepartir < 0) return afficher('La part prise dans la réserve dépasse le montant.', 'erreur');
