@@ -291,7 +291,7 @@ export function afficherImportBanque(conteneur) {
             <th></th><th>Date banque</th><th>Libellé banque</th><th class="num">Montant</th>
             <th>Opération prévue</th><th>Rubrique</th><th>Détail</th><th>Mois</th><th class="col-actions">Actions</th>
           </tr></thead>
-          <tbody data-ref="lignes"></tbody>
+          <tbody data-ref="lignes-import"></tbody>
         </table>
       </div>
       <div class="pied-lignes pied-import">
@@ -309,7 +309,10 @@ export function afficherImportBanque(conteneur) {
       </details>
     </section>`;
 
-  const $ = ref => conteneur.querySelector(`[data-ref="${ref}"]`);
+  // Le formulaire de saisie détaillée (operation.js) a ses propres data-ref (« lignes », « compte »…) :
+  // on ignore tout ce qui se trouve dans son panneau pour ne jamais confondre les deux vues.
+  const $ = ref => [...conteneur.querySelectorAll(`[data-ref="${ref}"]`)]
+    .find(e => !e.parentElement?.closest('.panneau-operation')) ?? null;
   const trouver = cle => etat.lignes.find(l => l.cle === cle) ?? null;
 
   // ---------- Compte et fichier ----------
@@ -396,7 +399,7 @@ export function afficherImportBanque(conteneur) {
     }
     for (const l of aTraiter) if (l.coche === null) l.coche = !!(l.pointage || rubriqueDuChoix(l));
 
-    const corps = $('lignes');
+    const corps = $('lignes-import');
     corps.replaceChildren();
     for (const l of aTraiter) corps.append(ligneHTML(l));
 
@@ -425,6 +428,7 @@ export function afficherImportBanque(conteneur) {
   function ligneHTML(l) {
     const tr = document.createElement('tr');
     if (!l.coche) tr.className = 'non-coche';
+    if (l.cle === etat.detailCle) tr.classList.add('selection');
     const pointee = !!l.pointage;
 
     // Coche
@@ -436,7 +440,7 @@ export function afficherImportBanque(conteneur) {
     coche.addEventListener('change', () => {
       l.coche = coche.checked;
       l.cocheManuel = true;
-      tr.className = l.coche ? '' : 'non-coche';
+      tr.classList.toggle('non-coche', !l.coche);
       majCompteur();
     });
     tdCoche.append(coche);
@@ -640,37 +644,6 @@ export function afficherImportBanque(conteneur) {
   const fermerDetail = () => { etat.detailCle = null; afficherImportBanque(conteneur); };
   $('fermer-detail').addEventListener('click', fermerDetail);
 
-  const ligneDetail = trouver(etat.detailCle);
-  if (ligneDetail && !ligneDetail.doublon) {
-    const l = ligneDetail;
-    $('bloc-detail').hidden = false;
-    $('detail-libelle').textContent =
-      `${dateFr(l.date)} · ${l.libelle} · ${euros(l.montant)}. Compte, montant et date viennent de la banque.`;
-    afficherOperation($('detail-form'), {
-      compteId,
-      sens: l.montant < 0 ? -1 : 1,
-      montant: Math.abs(l.montant),
-      date: l.date,
-      mois: l.mois,
-      rubriqueId: rubriqueDuChoix(l),
-      detail: l.detail,
-      libelleBancaire: l.libelle, // gardé en note : le détail de l'opération reste celui saisi
-      onEnregistre: async texte => {
-        etat.detailCle = null;
-        try {
-          await db.enregistrer();
-          message(`${texte} Ligne du relevé intégrée.`, 'succes');
-        } catch (e) {
-          message(`Opération créée, mais l'enregistrement du fichier a échoué : ${e.message}`, 'erreur');
-        }
-        afficherImportBanque(conteneur);
-      },
-      onAnnuler: fermerDetail,
-    });
-  } else {
-    etat.detailCle = null;
-  }
-
   // ---------- Intégration des lignes cochées ----------
   function pointer(l) {
     const opId = Number(l.pointage);
@@ -749,8 +722,41 @@ export function afficherImportBanque(conteneur) {
   });
 
   // ---------- Démarrage ----------
+  // Les lignes sont dessinées AVANT d'ouvrir le formulaire détaillé
   $('bloc-lignes').hidden = false;
   dessinerLignes();
+
+  const ligneDetail = trouver(etat.detailCle);
+  if (ligneDetail && !ligneDetail.doublon) {
+    const l = ligneDetail;
+    $('bloc-detail').hidden = false;
+    $('detail-libelle').textContent =
+      `${dateFr(l.date)} · ${l.libelle} · ${euros(l.montant)}. Compte, montant et date viennent de la banque.`;
+    afficherOperation($('detail-form'), {
+      compteId,
+      sens: l.montant < 0 ? -1 : 1,
+      montant: Math.abs(l.montant),
+      date: l.date,
+      mois: l.mois,
+      rubriqueId: rubriqueDuChoix(l),
+      detail: l.detail,
+      libelleBancaire: l.libelle, // gardé en note : le détail de l'opération reste celui saisi
+      onEnregistre: async texte => {
+        etat.detailCle = null;
+        try {
+          await db.enregistrer();
+          message(`${texte} Ligne du relevé intégrée.`, 'succes');
+        } catch (e) {
+          message(`Opération créée, mais l'enregistrement du fichier a échoué : ${e.message}`, 'erreur');
+        }
+        afficherImportBanque(conteneur);
+      },
+      onAnnuler: fermerDetail,
+    });
+  } else {
+    etat.detailCle = null;
+  }
+
   if (etat.defiler) {
     etat.defiler = false;
     const cible = !$('bloc-detail').hidden ? $('bloc-detail') : !$('bloc-regle').hidden ? $('bloc-regle') : null;
