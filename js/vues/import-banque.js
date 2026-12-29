@@ -3,9 +3,9 @@ import { message, euros, lireMontant, normaliser, dateFr } from '../outils.js';
 import { afficherOperation } from './operation.js';
 import { enregistrerCorrespondance } from './correspondances.js';
 
-// Opération prévue « proche » : même rubrique et montant à ± 50 % (ex. 23 € prévus, 28,60 € reçus)
+// Suggestion d'opération prévue « proche » : même rubrique et montant à ± 50 % (ex. 23 € prévus, 28,60 € reçus)
 const ECART_MAX = 0.5;
-// Une opération prévue n'est proposée que si son mois d'imputation est à ± 3 mois de la date banque
+// Une suggestion n'est faite que si le mois de l'opération prévue est à ± 3 mois de la date banque
 const FENETRE_MOIS = 3;
 const TYPE_EXTERNE = 'Externe';
 
@@ -42,6 +42,7 @@ function bouton(texte, classes, action) {
 // Répartit un montant (centimes) au prorata de poids ; les centimes restants vont sur le dernier
 function repartir(montant, poids) {
   const totalPoids = poids.reduce((s, p) => s + p, 0);
+  if (totalPoids === 0) return poids.map((_, k) => (k === poids.length - 1 ? montant : 0));
   const parts = poids.map(p => Math.trunc(montant * p / totalPoids));
   parts[parts.length - 1] += montant - parts.reduce((s, p) => s + p, 0);
   return parts;
@@ -191,7 +192,8 @@ export function afficherImportBanque(conteneur) {
     return null;
   };
 
-  // ---------- Opérations prévues du compte (candidates au pointage) ----------
+  // ---------- Opérations prévues du compte ----------
+  // (les virements / dettes prévus entre deux comptes se règlent dans « Remboursements entre comptes »)
   const prevues = compteId ? db.lire(`
     SELECT o.id, o.montant_total, o.libelle_bancaire,
            (SELECT MIN(l.mois_imputation) FROM lignes_operation l WHERE l.operation_id = o.id) AS mois,
@@ -201,25 +203,40 @@ export function afficherImportBanque(conteneur) {
     FROM operations o
     WHERE o.compte_id = ? AND o.statut = 'prevue' AND o.contrepartie_id IS NULL`, [compteId]) : [];
   const prevueParId = new Map(prevues.map(p => [String(p.id), p]));
-  const libellePrevue = p => p.libelle_bancaire || p.detail || (p.rubrique_id ? chemin(p.rubrique_id) : 'Opération prévue');
+  const libellePrevue = p => {
+    const rubrique = p.rubrique_id ? chemin(p.rubrique_id) : '';
+    const titre = p.libelle_bancaire || p.detail || rubrique || 'Opération prévue';
+    return titre === rubrique || !rubrique ? titre : `${titre} · ${rubrique}`;
+  };
+  const textePrevue = (p, l) => `${p.montant_total === l.montant ? '=' : '≈'} ${libellePrevue(p)} ` +
+    `(${euros(p.montant_total)}${p.mois ? `, ${moisFr(p.mois)}` : ''})`;
 
+  // Suggestions : montant identique, ou même rubrique avec un montant proche
   function candidats(l) {
     const rubs = new Set(l.propositions.map(p => p.rubriqueId));
     const choisie = rubriqueDuChoix(l);
     if (choisie) rubs.add(choisie);
-    const bancaire = l.mois;
     return prevues
       .filter(p => Math.sign(p.montant_total) === Math.sign(l.montant))
-      .filter(p => !p.mois || Math.abs(indexMois(p.mois) - indexMois(bancaire)) <= FENETRE_MOIS)
+      .filter(p => !p.mois || Math.abs(indexMois(p.mois) - indexMois(l.mois)) <= FENETRE_MOIS)
       .map(p => {
         const exact = p.montant_total === l.montant;
         const ecart = Math.abs(l.montant - p.montant_total) / Math.abs(p.montant_total);
-        const proche = p.nb_reserve === 0 && rubs.has(p.rubrique_id) && ecart <= ECART_MAX;
+        const proche = rubs.has(p.rubrique_id) && ecart <= ECART_MAX;
         return { p, exact, ecart, ok: exact || proche };
       })
       .filter(x => x.ok)
       .sort((a, b) => (Number(b.exact) - Number(a.exact)) || (a.ecart - b.ecart))
       .map(x => x.p);
+  }
+
+  // Toutes les autres opérations prévues du compte, du même sens, les plus proches en date d'abord
+  function autresPrevues(l, suggestions) {
+    const dejaProposees = new Set(suggestions.map(p => p.id));
+    const distance = p => (p.mois ? Math.abs(indexMois(p.mois) - indexMois(l.mois)) : 999);
+    return prevues
+      .filter(p => !dejaProposees.has(p.id) && Math.sign(p.montant_total) === Math.sign(l.montant))
+      .sort((a, b) => (distance(a) - distance(b)) || libellePrevue(a).localeCompare(libellePrevue(b), 'fr'));
   }
 
   // ---------- Structure ----------
@@ -280,7 +297,8 @@ export function afficherImportBanque(conteneur) {
       </div>
       <p class="discret aide">
         Les lignes avec une rubrique reconnue sont cochées. « Opération prévue » : la ligne peut pointer
-        une opération déjà prévue (remboursement mutuelle…) au lieu d'en créer une nouvelle.
+        n'importe quelle opération prévue du compte (les suggestions sont en tête de liste) au lieu d'en créer
+        une nouvelle ; l'opération prévue prend alors la date et le montant de la banque (le montant prévu est remplacé).
         « Détailler… » ouvre la saisie complète (plusieurs mois, réserve, remboursements).
         Après « Intégrer », les lignes non cochées sont abandonnées.
       </p>
@@ -387,8 +405,11 @@ export function afficherImportBanque(conteneur) {
     const aTraiter = etat.lignes.filter(l => !l.doublon);
     const doublons = etat.lignes.filter(l => l.doublon);
 
-    // Pointage par défaut : la meilleure opération prévue pas encore prise par une autre ligne
-    for (const l of aTraiter) l.candidats = candidats(l);
+    // Pointage par défaut : la meilleure suggestion pas encore prise par une autre ligne
+    for (const l of aTraiter) {
+      l.candidats = candidats(l);
+      l.autres = autresPrevues(l, l.candidats);
+    }
     const prises = new Set(aTraiter.filter(l => l.pointage).map(l => l.pointage));
     for (const l of aTraiter) {
       if (l.pointage && !prevueParId.has(l.pointage)) l.pointage = undefined; // déjà réalisée entre-temps
@@ -449,15 +470,28 @@ export function afficherImportBanque(conteneur) {
     const tdLibelle = creer('td', 'col-libelle', l.libelle);
     tdLibelle.title = l.libelle;
 
-    // Opération prévue
+    // Opération prévue : suggestions, puis toutes les autres opérations prévues du compte
     const tdPrevue = creer('td', 'col-prevue');
-    if (l.candidats.length === 0) {
+    if (l.candidats.length === 0 && l.autres.length === 0) {
       tdPrevue.append(creer('span', 'discret', '—'));
     } else {
       const sel = document.createElement('select');
-      sel.append(option('', 'Non : nouvelle opération'), ...l.candidats.map(p => option(String(p.id),
-        `${p.montant_total === l.montant ? '=' : '≈'} ${libellePrevue(p)} (${euros(p.montant_total)}${p.mois ? `, ${moisFr(p.mois)}` : ''})`)));
+      sel.append(option('', 'Non : nouvelle opération'));
+      if (l.candidats.length > 0) {
+        const g = document.createElement('optgroup');
+        g.label = 'Suggestions';
+        g.append(...l.candidats.map(p => option(String(p.id), textePrevue(p, l))));
+        sel.append(g);
+      }
+      if (l.autres.length > 0) {
+        const g = document.createElement('optgroup');
+        g.label = 'Autres opérations prévues';
+        g.append(...l.autres.map(p => option(String(p.id), textePrevue(p, l))));
+        sel.append(g);
+      }
       sel.value = l.pointage;
+      const choisie = prevueParId.get(l.pointage);
+      if (choisie) sel.title = textePrevue(choisie, l);
       sel.addEventListener('change', () => {
         l.pointage = sel.value;
         if (l.pointage && !l.cocheManuel) l.coche = true;
@@ -485,7 +519,7 @@ export function afficherImportBanque(conteneur) {
       const p = l.propositions.find(x => `p:${x.id}` === l.choix);
       if (p) l.detail = p.detail;
       if (rubriqueDuChoix(l) && !l.cocheManuel) l.coche = true;
-      dessinerLignes(); // les opérations prévues proches dépendent de la rubrique
+      dessinerLignes(); // les suggestions d'opérations prévues dépendent de la rubrique
     });
     tdRubrique.append(selRub);
 
@@ -645,19 +679,32 @@ export function afficherImportBanque(conteneur) {
   $('fermer-detail').addEventListener('click', fermerDetail);
 
   // ---------- Intégration des lignes cochées ----------
+  // L'opération prévue devient réalisée avec la date et le montant de la banque.
+  // Il ne reste qu'un seul montant : celui de la banque (l'estimation de départ est effacée).
+  // Si le montant diffère, ses lignes mensuelles sont ajustées au prorata ; la part prise
+  // dans une réserve reste inchangée (dans la limite du nouveau montant).
   function pointer(l) {
     const opId = Number(l.pointage);
     const op = db.lire('SELECT montant_total FROM operations WHERE id = ?', [opId])[0];
     if (op.montant_total !== l.montant) {
-      // Le montant réel remplace l'estimation (conservée dans montant_estime) ; les lignes suivent au prorata
-      const lignesOp = db.lire('SELECT id, montant FROM lignes_operation WHERE operation_id = ? ORDER BY ordre, id', [opId]);
-      if (lignesOp.length > 0) {
+      const lignesOp = db.lire(
+        'SELECT id, montant, reserve_id FROM lignes_operation WHERE operation_id = ? ORDER BY ordre, id', [opId]);
+      const lignesReserve = lignesOp.filter(x => x.reserve_id !== null);
+      const lignesMois = lignesOp.filter(x => x.reserve_id === null);
+      const partReserve = lignesReserve.reduce((s, x) => s + x.montant, 0);
+      const reste = l.montant - partReserve;
+      if (lignesMois.length > 0 && Math.sign(reste) === Math.sign(l.montant) && reste !== 0) {
+        const parts = repartir(reste, lignesMois.map(x => x.montant));
+        lignesMois.forEach((x, k) => db.executer('UPDATE lignes_operation SET montant = ? WHERE id = ?', [parts[k], x.id]));
+      } else if (lignesOp.length > 0) {
+        // Montant réel inférieur à la part réserve (ou pas de ligne mensuelle) : tout est réparti au prorata
         const parts = repartir(l.montant, lignesOp.map(x => x.montant));
         lignesOp.forEach((x, k) => db.executer('UPDATE lignes_operation SET montant = ? WHERE id = ?', [parts[k], x.id]));
       }
     }
     db.executer(
-      `UPDATE operations SET statut = 'realisee', date_banque = ?, montant_total = ?, note = COALESCE(note, ?)
+      `UPDATE operations SET statut = 'realisee', date_banque = ?, montant_total = ?, montant_estime = NULL,
+                             note = COALESCE(note, ?)
        WHERE id = ?`, [l.date, l.montant, l.libelle, opId]);
   }
 
