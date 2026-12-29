@@ -12,7 +12,8 @@ const FONCTIONS = [
   { icone: '⚡', titre: 'Gérer les dépenses rapides',    lien: '#/rapides' },
   { icone: '🐷', titre: 'Gérer les provisions',          lien: '#/provisions' },
   { icone: '🧺', titre: 'Gérer les réserves',            lien: '#/reserves' },
-  { icone: '📥', titre: 'Importer un relevé bancaire',   lien: null },
+  { icone: '📥', titre: 'Importer un relevé bancaire',   lien: '#/import-banque' },
+  { icone: '🔗', titre: 'Correspondances de libellés',   lien: '#/correspondances' },
   { icone: '📅', titre: 'Préparer une nouvelle année',   lien: null },
 ];
 
@@ -44,6 +45,7 @@ export function afficherAccueil(conteneur) {
       <h2>Fonctions</h2>
       <div class="tuiles" data-ref="tuiles"></div>
     </section>`;
+
   const $ = ref => conteneur.querySelector(`[data-ref="${ref}"]`);
 
   // Solde = solde initial + opérations réalisées après la date du solde initial
@@ -76,10 +78,8 @@ export function afficherAccueil(conteneur) {
   if (orphelins.comptes.length > 0) liste.push(orphelins);
 
   $('vide').hidden = liste.length > 0;
-
   for (const g of liste) {
     const total = g.comptes.reduce((somme, c) => somme + c.solde, 0);
-
     const bloc = creer('div', g.orphelin ? 'groupe orphelin' : 'groupe');
     const entete = creer('div', 'entete-groupe');
     entete.append(
@@ -87,7 +87,6 @@ export function afficherAccueil(conteneur) {
       creer('span', total < 0 ? 'total-groupe negatif' : 'total-groupe', euros(total))
     );
     bloc.append(entete);
-
     if (g.orphelin) {
       bloc.append(creer('p', 'discret', 'Rattache ces comptes à un compte courant dans « Gérer les comptes ».'));
     } else {
@@ -101,7 +100,6 @@ export function afficherAccueil(conteneur) {
         bloc.append(ligne);
       }
     }
-
     const cartes = creer('div', 'cartes');
     g.comptes.forEach((c, i) => cartes.append(carte(c, !g.orphelin && i === 0)));
     bloc.append(cartes);
@@ -113,7 +111,6 @@ export function afficherAccueil(conteneur) {
     const tuile = creer(f.lien ? 'a' : 'div', f.lien ? 'tuile' : 'tuile bientot');
     if (f.lien) tuile.href = f.lien;
     else tuile.setAttribute('aria-disabled', 'true');
-
     const icone = creer('span', 'icone', f.icone);
     icone.setAttribute('aria-hidden', 'true');
     tuile.append(icone, creer('strong', null, f.titre));

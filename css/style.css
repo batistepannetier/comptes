@@ -11,20 +11,17 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: var(--fond); color: var(--texte); }
-
 /* En-tête */
 .entete { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
           padding: 12px 24px; background: var(--carte); border-bottom: 1px solid var(--bordure); }
 .titre { font-size: 1.4em; font-weight: 700; color: var(--texte); text-decoration: none; }
 .fichier { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .discret { color: var(--discret); }
-
 /* Page élargie pour un écran de PC */
 main { width: 100%; max-width: var(--largeur-max); margin: 0 auto; padding: 20px 24px; }
 section { background: var(--carte); border: 1px solid var(--bordure); border-radius: 8px; padding: 20px; margin-bottom: 20px; }
 h2 { margin-top: 0; font-size: 1.2em; }
 .retour { color: var(--accent); text-decoration: none; }
-
 /* Boutons et champs */
 button { font: inherit; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--accent);
          background: var(--accent); color: #fff; cursor: pointer; }
@@ -37,7 +34,6 @@ input, select { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px
 .message { margin: 0 0 12px; min-height: 1.4em; color: var(--discret); }
 .message.succes { color: var(--succes); }
 .message.erreur { color: var(--erreur); }
-
 /* Tableaux */
 .defilement { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
@@ -46,12 +42,10 @@ th { color: var(--discret); font-weight: 600; }
 tr.inactif td { color: var(--discret); font-style: italic; }
 .actions-ligne { display: flex; flex-wrap: nowrap; gap: 6px; }
 td.col-actions, th.col-actions { width: 1%; white-space: nowrap; }
-
 /* Formulaires */
 form { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; align-items: end; }
 label { display: flex; flex-direction: column; gap: 4px; font-size: .9em; color: var(--discret); }
 .boutons-form { display: flex; gap: 8px; grid-column: 1 / -1; }
-
 /* Tableau de bord */
 .cartes { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
 .carte { border: 1px solid var(--bordure); border-radius: 8px; padding: 12px; background: var(--fond); }
@@ -59,7 +53,6 @@ label { display: flex; flex-direction: column; gap: 4px; font-size: .9em; color:
 .carte .montant { font-size: 1.4em; font-weight: 700; margin-top: 4px; }
 .negatif { color: var(--erreur); }
 .total { margin: 12px 0 0; font-weight: 600; text-align: right; }
-
 /* Tuiles de fonctions */
 .tuiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
 .tuile { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 16px;
@@ -68,7 +61,6 @@ a.tuile:hover { border-color: var(--accent); }
 .tuile .icone { font-size: 1.6em; }
 .tuile.bientot { opacity: .55; }
 .badge { font-size: .75em; color: var(--discret); border: 1px solid var(--bordure); border-radius: 999px; padding: 1px 8px; }
-
 /* Groupes de comptes sur l'accueil */
 .groupes { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 20px; }
 .groupe { border: 1px solid var(--bordure); border-radius: 8px; padding: 14px; }
@@ -79,10 +71,8 @@ a.tuile:hover { border-color: var(--accent); }
 .entete-groupe h3 { margin: 0; font-size: 1.05em; }
 .total-groupe { font-size: 1.2em; font-weight: 700; }
 .carte.principale { border-color: var(--accent); }
-
 /* Corrige l'attribut hidden sur les éléments qui ont un display (label, div…) */
 [hidden] { display: none !important; }
-
 /* Arbre des rubriques */
 .barre-outils { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
 .barre-outils input { flex: 1 1 240px; }
@@ -91,13 +81,11 @@ button.deplier { width: 1.6em; height: 1.6em; padding: 0; border: none; backgrou
 .puce { display: inline-block; width: 1.6em; }
 tr.niveau-1 td { font-weight: 600; }
 .nb { color: var(--discret); font-size: .85em; font-weight: 400; }
-
 /* En-tête de section avec lien d'action */
 .entete-section { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
 .entete-section h2 { margin: 0; }
 .bouton-lien { padding: 4px 10px; font-size: .85em; line-height: inherit; border: 1px solid var(--accent); border-radius: 6px;
                background: transparent; color: var(--accent); text-decoration: none; cursor: pointer; }
-
 /* Import de rubriques / dépenses rapides */
 textarea { font: inherit; font-family: Consolas, "Courier New", monospace; width: 100%; padding: 8px; resize: vertical;
            border-radius: 6px; border: 1px solid var(--bordure); background: var(--fond); color: var(--texte); tab-size: 20; }
@@ -108,7 +96,6 @@ label.case { flex-direction: row; align-items: center; gap: 8px; color: var(--te
 .erreurs { color: var(--erreur); margin-top: 0; }
 .apercu-liste { max-height: 500px; overflow-y: auto; margin-bottom: 12px; }
 .statut-nouvelle { color: var(--succes); font-weight: 600; }
-
 /* Saisie d'une opération */
 form.form-operation { display: block; } /* annule la grille générale des formulaires */
 .grille { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; align-items: end; }
@@ -126,7 +113,6 @@ td.num, th.num { text-align: right; white-space: nowrap; }
 .form-operation h3 { margin: 18px 0 8px; }
 .ligne { grid-template-columns: minmax(180px, 240px) minmax(140px, 200px) auto; }
 @media (max-width: 520px) { .ligne { grid-template-columns: 1fr; } }
-
 /* Remboursements */
 .ligne.ligne-remb { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
 .aide { margin: 0 0 8px; font-size: .9em; }
@@ -139,7 +125,6 @@ select:disabled { cursor: not-allowed; }
 .choix-mode { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
 .form-operation .grille + .grille { margin-top: 12px; }
 .form-operation .boutons-form { margin-top: 14px; }
-
 /* Dépense rapide : barre de recherche */
 .bloc-rapide { margin-bottom: 16px; }
 .bloc-rapide input { width: 100%; }
@@ -150,9 +135,27 @@ select:disabled { cursor: not-allowed; }
 button.resultat-rapide { width: 100%; text-align: left; background: transparent; color: var(--texte);
                          border: 1px solid transparent; border-radius: 6px; padding: 6px 8px; }
 button.resultat-rapide:hover, button.resultat-rapide:focus-visible { border-color: var(--accent); }
-
 /* Provisions */
 .fort { font-weight: 700; }
 .reste-a-vivre { margin: 0 0 10px; font-size: .95em; }
 tr.ligne-total td { font-weight: 700; border-top: 2px solid var(--bordure); }
 label.ligne-label { flex-direction: row; align-items: center; gap: 8px; }
+/* Correspondances et import bancaire */
+.grille-correspondance { grid-template-columns: minmax(180px, 1.2fr) repeat(3, minmax(150px, 1fr)) minmax(180px, 1.2fr); }
+@media (max-width: 900px) { .grille-correspondance { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); } }
+section.panneau { border: 2px solid var(--accent); }
+.panneau-operation section { border: none; padding: 0; margin-bottom: 0; }
+.table-import td { vertical-align: middle; padding: 4px 6px; }
+.table-import th { padding: 6px; white-space: nowrap; }
+.table-import input[type="text"], .table-import input[type="month"], .table-import select { width: 100%; min-width: 0; padding: 4px 6px; }
+.table-import .col-libelle { min-width: 220px; max-width: 360px; font-size: .85em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.table-import .col-prevue { min-width: 170px; max-width: 240px; }
+.table-import .col-rubrique { min-width: 260px; }
+.table-import .col-detail { min-width: 150px; }
+.table-import .col-mois { width: 150px; }
+.table-import tr.non-coche td { opacity: .55; }
+.table-import tr.non-coche td:first-child { opacity: 1; }
+.pied-import { margin-top: 12px; }
+details.doublons { margin-top: 8px; }
+details.doublons summary { cursor: pointer; color: var(--discret); margin-bottom: 8px; }
+details.doublons .col-libelle { font-size: .85em; }

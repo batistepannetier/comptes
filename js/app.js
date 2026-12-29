@@ -12,13 +12,16 @@ import { afficherImportRapides } from './vues/import-rapides.js';
 import { afficherProvisions } from './vues/provisions.js';
 import { afficherImportProvisions } from './vues/import-provisions.js';
 import { afficherReserves } from './vues/reserves.js';
+import { afficherCorrespondances } from './vues/correspondances.js';
+import { afficherImportCorrespondances } from './vues/import-correspondances.js';
+import { afficherImportBanque } from './vues/import-banque.js';
 
 const ROUTES = {
   '': afficherAccueil,
   'comptes': afficherComptes,
   'rubriques': afficherRubriques,
   'rubriques/import': afficherImportRubriques,
-  'operation': afficherOperation,
+  'operation': conteneur => afficherOperation(conteneur),
   'suivi': afficherSuivi,
   'virements': afficherVirements,
   'rapides': afficherRapides,
@@ -26,6 +29,9 @@ const ROUTES = {
   'provisions': afficherProvisions,
   'provisions/import': afficherImportProvisions,
   'reserves': afficherReserves,
+  'correspondances': afficherCorrespondances,
+  'correspondances/import': afficherImportCorrespondances,
+  'import-banque': afficherImportBanque,
 };
 
 const routeCourante = () => location.hash.replace(/^#\/?/, '');
@@ -86,4 +92,5 @@ async function demarrer() {
 document.getElementById('btn-nouveau').addEventListener('click', surNouveau);
 document.getElementById('btn-ouvrir').addEventListener('click', surOuvrir);
 window.addEventListener('hashchange', () => { message(''); rafraichir(); });
+
 demarrer();
