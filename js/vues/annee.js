@@ -8,6 +8,14 @@ const PREFIXE_PERSONNE = 'Remboursement par ';
 const MOIS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
               'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
 
+// Format Excel commun à l'import et à l'export
+export const NB_REMB_EXCEL = 3;
+export const PREFIXE_EXCEL_PERSONNE = 'Personne : ';
+export const COLONNES_EXCEL = ['Compte', 'Sens', 'Niveau 1', 'Niveau 2', 'Niveau 3', 'Détail', 'Montant',
+  'Mois début', 'Mois fin',
+  ...Array.from({ length: NB_REMB_EXCEL }, (_, k) => [`Remboursé par ${k + 1}`, `Montant ${k + 1}`]).flat()];
+export const MOIS_ANNEE = MOIS;
+
 let anneeChoisie = new Date().getFullYear() + 1; // conservée d'un affichage à l'autre
 
 const pad = n => String(n).padStart(2, '0');
@@ -174,7 +182,13 @@ export function afficherAnnee(conteneur) {
     </section>
 
     <section>
-      <h2>Opérations types (<span data-ref="nb"></span>)</h2>
+      <div class="entete-section">
+        <h2>Opérations types (<span data-ref="nb"></span>)</h2>
+        <div class="actions-ligne">
+          <a href="#/annee/import" class="bouton-lien">📥 Importer depuis Excel</a>
+          <button type="button" class="bouton-lien" data-ref="exporter">📤 Exporter en Excel</button>
+        </div>
+      </div>
       <p class="message" data-ref="vide" hidden>Aucune opération type pour l'instant.</p>
       <div class="defilement">
         <table>
@@ -454,6 +468,33 @@ export function afficherAnnee(conteneur) {
       creer('td', totalAnnuel < 0 ? 'num negatif' : 'num', euros(totalAnnuel)), creer('td'), creer('td'));
     $('liste').append(tr);
   }
+
+  // ---------- Export Excel (même format que l'import) ----------
+  $('exporter').addEventListener('click', () => {
+    const XLSX = window.XLSX;
+    if (!XLSX) return message("La bibliothèque Excel n'est pas chargée.", 'erreur');
+    const noms = id => {
+      const n = [];
+      for (let r = parId.get(id); r; r = parId.get(r.parent_id)) n.unshift(r.nom);
+      return n;
+    };
+    const donnees = [COLONNES_EXCEL];
+    for (const m of modeles) {
+      const n = noms(m.rubrique_id);
+      const ligne = [nomCompte(m.compte_id), m.sens === 1 ? 'Revenu' : 'Dépense', n[0] ?? '', n[1] ?? '', n[2] ?? '',
+        m.detail ?? '', m.montant / 100, MOIS[m.mois_debut - 1], m.type === 'repetee' ? MOIS[m.mois_fin - 1] : ''];
+      for (const r of m.rembs) {
+        const source = r.type === 'compte' ? nomCompte(r.compte_id)
+          : r.type === 'personne' ? `${PREFIXE_EXCEL_PERSONNE}${r.source}` : r.source;
+        ligne.push(source, r.montant !== null ? r.montant / 100 : '');
+      }
+      donnees.push(ligne);
+    }
+    const feuille = XLSX.utils.aoa_to_sheet(donnees);
+    const classeur = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(classeur, feuille, 'Opérations types');
+    XLSX.writeFile(classeur, `operations-types-${new Date().toLocaleDateString('sv-SE')}.xlsx`);
+  });
 
   // ---------- Création des opérations prévues d'une année ----------
   function inserer({ compteId, montant, libelle, lieeA, rubrique, detail, mois }) {
