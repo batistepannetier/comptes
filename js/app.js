@@ -15,6 +15,7 @@ import { afficherReserves } from './vues/reserves.js';
 import { afficherCorrespondances } from './vues/correspondances.js';
 import { afficherImportCorrespondances } from './vues/import-correspondances.js';
 import { afficherImportBanque } from './vues/import-banque.js';
+import { afficherAnnee } from './vues/annee.js';
 
 const ROUTES = {
   '': afficherAccueil,
@@ -32,6 +33,7 @@ const ROUTES = {
   'correspondances': afficherCorrespondances,
   'correspondances/import': afficherImportCorrespondances,
   'import-banque': afficherImportBanque,
+  'annee': afficherAnnee,
 };
 
 const routeCourante = () => location.hash.replace(/^#\/?/, '');

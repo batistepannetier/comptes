@@ -14,7 +14,7 @@ const FONCTIONS = [
   { icone: '🧺', titre: 'Gérer les réserves',            lien: '#/reserves' },
   { icone: '📥', titre: 'Importer un relevé bancaire',   lien: '#/import-banque' },
   { icone: '🔗', titre: 'Correspondances de libellés',   lien: '#/correspondances' },
-  { icone: '📅', titre: 'Préparer une nouvelle année',   lien: null },
+  { icone: '📅', titre: 'Préparer une nouvelle année',   lien: '#/annee' },
 ];
 
 function creer(balise, classe, texte) {

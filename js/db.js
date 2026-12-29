@@ -19,7 +19,6 @@ const MIGRATIONS = [
     }
     base.run('CREATE INDEX IF NOT EXISTS idx_comptes_rattachement ON comptes(compte_rattachement_id)');
   },   // ← virgule obligatoire
-
   // v1 → v2
   base => {
     const colonnes = base.exec('PRAGMA table_info(operations)')[0].values.map(v => v[1]);
@@ -27,7 +26,6 @@ const MIGRATIONS = [
       base.run('ALTER TABLE operations ADD COLUMN contrepartie_id INTEGER REFERENCES operations(id)');
     }
     base.run('CREATE INDEX IF NOT EXISTS idx_operations_contrepartie ON operations(contrepartie_id)');
-
     // Rattrapage des remboursements entre comptes déjà saisis
     const res = base.exec(`
       SELECT a.id, b.id
@@ -47,7 +45,6 @@ const MIGRATIONS = [
       base.run('UPDATE operations SET contrepartie_id = ? WHERE id = ?', [a, b]);
     }
   },
-
   // v2 → v3
   base => {
     base.run(`CREATE TABLE IF NOT EXISTS virements (
@@ -63,7 +60,6 @@ const MIGRATIONS = [
     }
     base.run('CREATE INDEX IF NOT EXISTS idx_operations_virement ON operations(virement_id)');
   },
-
   // v3 → v4 : dépenses rapides et leurs remboursements
   base => {
     base.run(`CREATE TABLE IF NOT EXISTS depenses_rapides (
@@ -83,7 +79,6 @@ const MIGRATIONS = [
       ordre              INTEGER NOT NULL DEFAULT 0)`);
     base.run('CREATE INDEX IF NOT EXISTS idx_rapides_remb ON depenses_rapides_remb(depense_rapide_id)');
   },
-
   // v4 → v5 : provisions mensuelles et annuelles
   base => {
     base.run(`CREATE TABLE IF NOT EXISTS provisions (
@@ -97,7 +92,6 @@ const MIGRATIONS = [
       actif        INTEGER NOT NULL DEFAULT 1 CHECK (actif IN (0, 1)))`);
     base.run('CREATE INDEX IF NOT EXISTS idx_provisions_compte ON provisions(compte_id, rubrique_id)');
   },
-
   // v5 → v6 : périodes des provisions au mois (AAAA-MM)
   base => {
     const colonnes = base.exec('PRAGMA table_info(provisions)')[0].values.map(v => v[1]);
@@ -106,7 +100,6 @@ const MIGRATIONS = [
     base.run("UPDATE provisions SET mois_debut = annee_debut || '-01' WHERE mois_debut IS NULL");
     base.run("UPDATE provisions SET mois_fin = annee_fin || '-12' WHERE mois_fin IS NULL AND annee_fin IS NOT NULL");
   },
-
   // v6 → v7 : réserves (argent mis de côté et fléché) et leurs mouvements
   base => {
     base.run(`CREATE TABLE IF NOT EXISTS reserves (
@@ -133,7 +126,6 @@ const MIGRATIONS = [
     base.run('CREATE INDEX IF NOT EXISTS idx_mvt_reserve_operation ON mouvements_reserve(operation_id)');
     base.run('CREATE INDEX IF NOT EXISTS idx_mvt_reserve_provision ON mouvements_reserve(provision_id, annee_provision)');
   },
-
   // v7 → v8 : dépenses financées (en partie) par une réserve
   base => {
     const colonnes = base.exec('PRAGMA table_info(lignes_operation)')[0].values.map(v => v[1]);
@@ -148,6 +140,35 @@ const MIGRATIONS = [
       BEGIN
         DELETE FROM mouvements_reserve WHERE operation_id = OLD.id AND type = 'utilisation';
       END`);
+  },
+  // v8 → v9 : opérations types d'une année (préparation d'une nouvelle année)
+  base => {
+    base.run(`CREATE TABLE IF NOT EXISTS modeles_annee (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      compte_id    INTEGER NOT NULL REFERENCES comptes(id),
+      sens         INTEGER NOT NULL DEFAULT -1 CHECK (sens IN (-1, 1)),
+      rubrique_id  INTEGER NOT NULL REFERENCES rubriques(id),
+      detail       TEXT,
+      montant      INTEGER NOT NULL CHECK (montant > 0),
+      type         TEXT    NOT NULL CHECK (type IN ('unique', 'repetee')),
+      mois_debut   INTEGER NOT NULL CHECK (mois_debut BETWEEN 1 AND 12),
+      mois_fin     INTEGER CHECK (mois_fin IS NULL OR mois_fin BETWEEN 1 AND 12),
+      actif        INTEGER NOT NULL DEFAULT 1 CHECK (actif IN (0, 1)))`);
+    base.run(`CREATE TABLE IF NOT EXISTS modeles_annee_remb (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      modele_id  INTEGER NOT NULL REFERENCES modeles_annee(id) ON DELETE CASCADE,
+      type       TEXT    NOT NULL CHECK (type IN ('organisme', 'personne', 'compte')),
+      source     TEXT,
+      compte_id  INTEGER REFERENCES comptes(id),
+      montant    INTEGER CHECK (montant IS NULL OR montant > 0),
+      ordre      INTEGER NOT NULL DEFAULT 0)`);
+    base.run('CREATE INDEX IF NOT EXISTS idx_modeles_annee_remb ON modeles_annee_remb(modele_id)');
+    // Années déjà créées pour chaque opération type (évite les doublons si on relance)
+    base.run(`CREATE TABLE IF NOT EXISTS generations_annee (
+      modele_id      INTEGER NOT NULL REFERENCES modeles_annee(id) ON DELETE CASCADE,
+      annee          INTEGER NOT NULL,
+      date_creation  TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
+      PRIMARY KEY (modele_id, annee))`);
   },
 ];
 
