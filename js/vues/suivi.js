@@ -13,7 +13,7 @@ const TYPES = [
   { valeur: 'prov-mensuelle', libelle: 'Provisions mensuelles' },
   { valeur: 'prov-annuelle', libelle: 'Provisions annuelles' },
 ];
-// Condition SQL sur les opérations (undefined = aucune opération pour ce type)
+// Condition SQL sur les opérations (type absent = aucune opération pour ce type)
 const CONDITIONS_TYPE = {
   'tout': null,
   'hors-comptes': 'o.contrepartie_id IS NULL',
@@ -183,7 +183,8 @@ export function afficherSuivi(conteneur) {
         <table>
           <thead><tr>
             <th>Date banque</th><th>Compte</th><th>Rubrique</th><th>Détail</th><th>Imputation</th>
-            <th class="num">Montant</th><th class="num">Estimé</th><th>Statut</th><th class="col-actions">Actions</th>
+            <th class="num" data-ref="entete-montant">Montant</th><th class="num">Estimé</th><th>Statut</th>
+            <th class="col-actions">Actions</th>
           </tr></thead>
           <tbody data-ref="liste"></tbody>
           <tfoot data-ref="total"></tfoot>
@@ -246,7 +247,8 @@ export function afficherSuivi(conteneur) {
   }
   const texteDetail = o => [o.libelle_bancaire, o.detail].filter(Boolean).join(' — ') || '—';
 
-  // Opérations correspondant aux filtres (null si le type choisi ne concerne que les provisions)
+  // Opérations correspondant aux filtres. Avec un mois choisi, « montant_mois » = part imputée sur ce mois
+  // (quote-part d'un échelonnement, hors part prise dans une réserve).
   function lireOperations() {
     if (!(filtres.type in CONDITIONS_TYPE)) return { ops: [], tronque: false };
     const where = [];
@@ -271,6 +273,7 @@ export function afficherSuivi(conteneur) {
              o.date_banque, o.libelle_bancaire, o.operation_liee_id, o.contrepartie_id, o.virement_id,
              MIN(l.mois_imputation) AS mois_debut, MAX(l.mois_imputation) AS mois_fin,
              COUNT(l.id) AS nb_mois, MIN(l.rubrique_id) AS rubrique_id, MAX(l.libelle_detail) AS detail,
+             SUM(CASE WHEN l.mois_imputation = ? AND l.reserve_id IS NULL THEN l.montant ELSE 0 END) AS montant_mois,
              (SELECT COUNT(*) FROM operations r WHERE r.operation_liee_id = o.id) AS nb_liees,
              (SELECT COUNT(*) FROM operations r
                WHERE r.operation_liee_id = o.id AND r.virement_id IS NOT NULL) AS nb_regles
@@ -280,9 +283,11 @@ export function afficherSuivi(conteneur) {
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
       GROUP BY o.id
       ORDER BY o.statut = 'prevue' DESC, o.date_banque DESC, MIN(l.mois_imputation) DESC, o.id DESC
-      LIMIT ${LIMITE + 1}`, params);
+      LIMIT ${LIMITE + 1}`, [filtres.mois ? `${filtres.mois}-01` : '', ...params]);
     const tronque = ops.length > LIMITE;
     if (tronque) ops.pop();
+    // Montant affiché : part du mois si un mois est choisi, sinon montant total
+    for (const o of ops) o.montant_affiche = filtres.mois ? o.montant_mois : o.montant_total;
     return { ops, tronque };
   }
 
@@ -340,8 +345,9 @@ export function afficherSuivi(conteneur) {
   function dessiner() {
     const { ops, tronque } = lireOperations();
     const { mois, provisions } = lireProvisions();
-    const totalOps = ops.reduce((s, o) => s + o.montant_total, 0);
+    const totalOps = ops.reduce((s, o) => s + o.montant_affiche, 0);
     const totalProv = provisions.reduce((s, p) => s + p.montantMois, 0);
+    $('entete-montant').textContent = filtres.mois ? `Montant (${moisFr(`${filtres.mois}-01`)})` : 'Montant';
 
     const morceaux = [];
     if (ops.length > 0) morceaux.push(`${ops.length} opération(s)`);
@@ -349,19 +355,24 @@ export function afficherSuivi(conteneur) {
     $('resume').textContent = morceaux.length === 0
       ? 'Aucune opération ne correspond aux filtres.'
       : `${morceaux.join(' et ')}.` +
+        (filtres.mois && ops.length > 0 ? ' Montants : part imputée sur le mois choisi.' : '') +
         (tronque ? ` Seules les ${LIMITE} premières opérations sont affichées : affine les filtres.` : '') +
         (provisions.length > 0 && !filtres.mois ? ' Les provisions sont celles du mois en cours : choisis un mois pour en voir un autre.' : '');
 
     const lignesOps = ops.map(o => {
       const tr = document.createElement('tr');
       if (o.id === enEdition?.id) tr.className = 'selection';
+      const tdMontant = creer('td', o.montant_affiche < 0 ? 'num negatif' : 'num', euros(o.montant_affiche));
+      if (filtres.mois && o.montant_affiche !== o.montant_total) {
+        tdMontant.title = `Part du mois ; montant total de l'opération : ${euros(o.montant_total)}`;
+      }
       tr.append(
         creer('td', null, dateFr(o.date_banque)),
         creer('td', null, o.compte),
         creer('td', null, o.rubrique_id ? chemin(o.rubrique_id) : '—'),
         creer('td', null, texteDetail(o)),
         creer('td', null, imputation(o)),
-        creer('td', o.montant_total < 0 ? 'num negatif' : 'num', euros(o.montant_total)),
+        tdMontant,
         creer('td', 'num discret', o.montant_estime !== null ? euros(o.montant_estime) : ''),
         creer('td', null, STATUTS[o.statut] ?? o.statut));
       const tdActions = creer('td', 'col-actions');
