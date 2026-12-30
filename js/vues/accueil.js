@@ -1,7 +1,7 @@
 import * as db from '../db.js';
 import { euros } from '../outils.js';
 import {
-  calculerResteAVivre, calculerArgentDisponible, moisCourant, moisTexte, moisDecale, formatMois,
+  calculerArgentDisponible, moisCourant, moisTexte, moisDecale, formatMois,
 } from '../provisions-calcul.js';
 // Fonctions les plus utilisées : zone en haut de la page
 // lien: null = fonction pas encore développée
@@ -30,12 +30,12 @@ function creer(balise, classe, texte) {
   if (texte !== undefined) e.textContent = texte;
   return e;
 }
-function carte(compte, principal) {
-  const div = creer('div', principal ? 'carte principale' : 'carte');
-  div.append(
-    creer('div', 'nom', compte.nom),
-    creer('div', compte.solde < 0 ? 'montant negatif' : 'montant', euros(compte.solde))
-  );
+// Carte : nom, montant, et une précision facultative (ex. compte où est placée la réserve)
+function carte(nom, montant, precision, classe) {
+  const div = creer('div', classe ? `carte ${classe}` : 'carte');
+  div.append(creer('div', 'nom', nom));
+  if (precision) div.append(creer('div', 'precision discret', precision));
+  div.append(creer('div', montant < 0 ? 'montant negatif' : 'montant', euros(montant)));
   return div;
 }
 // Bouton de fonction : sans icône, texte centré, hauteur réduite
@@ -66,6 +66,16 @@ export function afficherAccueil(conteneur) {
       .table-dispo td.num { font-size: 1.1em; font-weight: 700; }
       .table-dispo .mois-courant { background: color-mix(in srgb, var(--accent) 10%, transparent); }
       .table-dispo th.mois-courant { color: var(--accent); }
+      /* Soldes actuels : une ligne par compte courant */
+      .groupes.groupes-lignes { display: flex; flex-direction: column; gap: 16px; }
+      .groupes-lignes .groupe { width: 100%; box-sizing: border-box; }
+      .groupes-lignes .entete-groupe { display: flex; justify-content: space-between; align-items: baseline;
+                                       gap: 12px; flex-wrap: wrap; }
+      .groupes-lignes .entete-groupe h3 { margin: 0; }
+      .groupes-lignes .total-groupe { font-size: 1.3em; font-weight: 700; }
+      .groupes-lignes .sous-titre { margin: 12px 0 6px; font-size: 0.9em; font-weight: 600; opacity: 0.75; }
+      .groupes-lignes .cartes-ligne { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+      .groupes-lignes .carte .precision { font-size: 0.85em; }
     </style>
     <section>
       <div class="tuiles tuiles-centrees" data-ref="tuiles-principales"></div>
@@ -82,7 +92,7 @@ export function afficherAccueil(conteneur) {
     <section>
       <h2>Soldes actuels</h2>
       <p class="message" data-ref="vide" hidden>Aucun compte actif. Commence par « Gérer les comptes ».</p>
-      <div class="groupes" data-ref="groupes"></div>
+      <div class="groupes groupes-lignes" data-ref="groupes"></div>
     </section>
     <section>
       <div class="tuiles" data-ref="tuiles"></div>
@@ -116,6 +126,7 @@ export function afficherAccueil(conteneur) {
     $('corps-dispo').append(tr);
   }
   // ---------- Soldes actuels ----------
+  const jour = aujourdhui();
   // Solde = solde initial + opérations réalisées dont la date banque est
   // strictement après la date du solde initial et au plus tard aujourd'hui (les dates futures ne comptent pas encore)
   const comptes = db.lire(`
@@ -129,47 +140,67 @@ export function afficherAccueil(conteneur) {
           AND o.date_banque <= ?
     WHERE c.actif = 1 AND c.type <> 'Externe'
     GROUP BY c.id
-    ORDER BY c.ordre_affichage, c.nom`, [aujourdhui()]);
-  // Reste à vivre du mois, par compte courant
-  const resteAVivre = new Map(calculerResteAVivre().map(r => [r.id, r]));
-  // Un groupe par compte courant actif, puis ses comptes épargne
+    ORDER BY c.ordre_affichage, c.nom`, [jour]);
+  const compteParId = new Map(comptes.map(c => [c.id, c]));
+  // Parts des réserves actives par compte (mouvements datés au plus tard aujourd'hui), hors parts nulles
+  const partsReserves = db.lire(`
+    SELECT r.id, r.nom, m.compte_id, SUM(m.montant) AS montant
+    FROM reserves r
+    JOIN mouvements_reserve m ON m.reserve_id = r.id
+    WHERE r.actif = 1 AND m.date <= ?
+    GROUP BY r.id, m.compte_id
+    HAVING SUM(m.montant) <> 0
+    ORDER BY r.nom`, [jour]);
+  // Une ligne par compte courant actif : ses réserves et ses comptes épargne rattachés
   const groupes = new Map();
   for (const c of comptes) {
-    if (c.type === 'Courant') groupes.set(c.id, { id: c.id, titre: c.nom, comptes: [c], orphelin: false });
+    if (c.type === 'Courant') groupes.set(c.id, { courant: c, epargnes: [], reserves: [] });
   }
-  const orphelins = { id: null, titre: 'Non rattachés', comptes: [], orphelin: true };
+  const orphelins = [];
   for (const c of comptes) {
-    if (c.type === 'Courant') continue;
-    (groupes.get(c.compte_rattachement_id) ?? orphelins).comptes.push(c);
+    if (c.type === 'Courant' || c.solde === 0) continue; // épargne vide : pas de carte
+    const g = groupes.get(c.compte_rattachement_id);
+    if (g) g.epargnes.push(c); else orphelins.push(c);
   }
-  const liste = [...groupes.values()];
-  if (orphelins.comptes.length > 0) liste.push(orphelins);
-  $('vide').hidden = liste.length > 0;
-  for (const g of liste) {
-    const total = g.comptes.reduce((somme, c) => somme + c.solde, 0);
-    const bloc = creer('div', g.orphelin ? 'groupe orphelin' : 'groupe');
+  // Une part de réserve va dans la ligne du compte où elle est placée (courant, ou son compte de rattachement)
+  for (const p of partsReserves) {
+    const c = compteParId.get(p.compte_id);
+    if (!c) continue;
+    const g = groupes.get(c.type === 'Courant' ? c.id : c.compte_rattachement_id);
+    if (g) g.reserves.push({ ...p, surEpargne: c.type !== 'Courant' ? c.nom : null });
+  }
+  $('vide').hidden = groupes.size > 0 || orphelins.length > 0;
+  function blocCartes(titre, cartes) {
+    const frag = document.createDocumentFragment();
+    frag.append(creer('div', 'sous-titre', titre));
+    const zone = creer('div', 'cartes cartes-ligne');
+    zone.append(...cartes);
+    frag.append(zone);
+    return frag;
+  }
+  for (const g of groupes.values()) {
+    const bloc = creer('div', 'groupe');
     const entete = creer('div', 'entete-groupe');
     entete.append(
-      creer('h3', null, g.titre),
-      creer('span', total < 0 ? 'total-groupe negatif' : 'total-groupe', euros(total))
-    );
+      creer('h3', null, g.courant.nom),
+      creer('span', g.courant.solde < 0 ? 'total-groupe negatif' : 'total-groupe', euros(g.courant.solde)));
     bloc.append(entete);
-    if (g.orphelin) {
-      bloc.append(creer('p', 'discret', 'Rattache ces comptes à un compte courant dans « Gérer les comptes ».'));
-    } else {
-      const rav = resteAVivre.get(g.id);
-      if (rav) {
-        const ligne = creer('p', 'reste-a-vivre');
-        ligne.append(
-          document.createTextNode('Reste à vivre ce mois : '),
-          creer('strong', rav.reste < 0 ? 'negatif' : null, euros(rav.reste)));
-        ligne.title = `Solde ${euros(rav.solde)} · prévues ${euros(rav.prevues)} · provisions ${euros(-rav.provisions)}`;
-        bloc.append(ligne);
-      }
+    if (g.reserves.length > 0) {
+      bloc.append(blocCartes('Réserves', g.reserves.map(p =>
+        carte(p.nom, p.montant, p.surEpargne ? `sur ${p.surEpargne}` : null, 'carte-reserve'))));
     }
-    const cartes = creer('div', 'cartes');
-    g.comptes.forEach((c, i) => cartes.append(carte(c, !g.orphelin && i === 0)));
-    bloc.append(cartes);
+    if (g.epargnes.length > 0) {
+      bloc.append(blocCartes('Comptes épargne', g.epargnes.map(c => carte(c.nom, c.solde, null, null))));
+    }
+    $('groupes').append(bloc);
+  }
+  if (orphelins.length > 0) {
+    const bloc = creer('div', 'groupe orphelin');
+    const entete = creer('div', 'entete-groupe');
+    entete.append(creer('h3', null, 'Non rattachés'));
+    bloc.append(entete,
+      creer('p', 'discret', 'Rattache ces comptes à un compte courant dans « Gérer les comptes ».'),
+      blocCartes('Comptes épargne', orphelins.map(c => carte(c.nom, c.solde, null, null))));
     $('groupes').append(bloc);
   }
   // ---------- Tuiles ----------
