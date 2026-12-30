@@ -23,6 +23,7 @@ const AUTRES_FONCTIONS = [
 ];
 // Mois affichés dans « Argent disponible » : M-1 à M+12 (un an dans le futur)
 const DECALAGES_MOIS = Array.from({ length: 14 }, (_, k) => k - 1);
+const aujourdhui = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-JJ (date locale)
 function creer(balise, classe, texte) {
   const e = document.createElement(balise);
   if (classe) e.className = classe;
@@ -115,7 +116,8 @@ export function afficherAccueil(conteneur) {
     $('corps-dispo').append(tr);
   }
   // ---------- Soldes actuels ----------
-  // Solde = solde initial + opérations réalisées après la date du solde initial
+  // Solde = solde initial + opérations réalisées dont la date banque est
+  // strictement après la date du solde initial et au plus tard aujourd'hui (les dates futures ne comptent pas encore)
   const comptes = db.lire(`
     SELECT c.id, c.nom, c.type, c.compte_rattachement_id,
            c.solde_initial + COALESCE(SUM(o.montant_total), 0) AS solde
@@ -124,9 +126,10 @@ export function afficherAccueil(conteneur) {
            ON o.compte_id = c.id
           AND o.statut = 'realisee'
           AND (c.date_solde_initial IS NULL OR o.date_banque > c.date_solde_initial)
+          AND o.date_banque <= ?
     WHERE c.actif = 1 AND c.type <> 'Externe'
     GROUP BY c.id
-    ORDER BY c.ordre_affichage, c.nom`);
+    ORDER BY c.ordre_affichage, c.nom`, [aujourdhui()]);
   // Reste à vivre du mois, par compte courant
   const resteAVivre = new Map(calculerResteAVivre().map(r => [r.id, r]));
   // Un groupe par compte courant actif, puis ses comptes épargne
