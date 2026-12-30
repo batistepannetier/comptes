@@ -3,7 +3,6 @@ import { euros } from '../outils.js';
 import {
   calculerResteAVivre, calculerArgentDisponible, moisCourant, moisTexte, moisDecale, formatMois,
 } from '../provisions-calcul.js';
-
 // Fonctions les plus utilisées : zone en haut de la page
 // lien: null = fonction pas encore développée
 const FONCTIONS_PRINCIPALES = [
@@ -12,7 +11,6 @@ const FONCTIONS_PRINCIPALES = [
   { titre: 'Suivi des opérations',          lien: '#/suivi' },
   { titre: 'Remboursements entre comptes',  lien: '#/virements' },
 ];
-
 // Autres fonctions : zone en bas de la page
 const AUTRES_FONCTIONS = [
   { titre: 'Gérer les comptes',             lien: '#/comptes' },
@@ -23,17 +21,14 @@ const AUTRES_FONCTIONS = [
   { titre: 'Correspondances de libellés',   lien: '#/correspondances' },
   { titre: 'Préparer une nouvelle année',   lien: '#/annee' },
 ];
-
-// Mois affichés dans « Argent disponible » : M-1 à M+3
-const DECALAGES_MOIS = [-1, 0, 1, 2, 3];
-
+// Mois affichés dans « Argent disponible » : M-1 à M+12 (un an dans le futur)
+const DECALAGES_MOIS = Array.from({ length: 14 }, (_, k) => k - 1);
 function creer(balise, classe, texte) {
   const e = document.createElement(balise);
   if (classe) e.className = classe;
   if (texte !== undefined) e.textContent = texte;
   return e;
 }
-
 function carte(compte, principal) {
   const div = creer('div', principal ? 'carte principale' : 'carte');
   div.append(
@@ -42,7 +37,6 @@ function carte(compte, principal) {
   );
   return div;
 }
-
 // Bouton de fonction : sans icône, texte centré, hauteur réduite
 function tuile(f) {
   const t = creer(f.lien ? 'a' : 'div', f.lien ? 'tuile tuile-compacte' : 'tuile tuile-compacte bientot');
@@ -52,7 +46,6 @@ function tuile(f) {
   if (!f.lien) t.append(creer('span', 'badge', 'Bientôt'));
   return t;
 }
-
 export function afficherAccueil(conteneur) {
   // Structure fixe uniquement : les données sont insérées avec textContent
   conteneur.innerHTML = `
@@ -61,9 +54,14 @@ export function afficherAccueil(conteneur) {
                               text-align: center; gap: 6px; padding: 10px 12px; min-height: 0; }
       .tuiles.tuiles-centrees { display: flex; flex-wrap: wrap; justify-content: center; }
       .tuiles.tuiles-centrees .tuile { flex: 0 1 240px; }
-      .table-dispo { table-layout: fixed; }
-      .table-dispo th, .table-dispo td { padding: 8px 10px; }
-      .table-dispo th:first-child, .table-dispo td:first-child { width: 22%; }
+      /* Argent disponible : largeur fixe par mois, défilement horizontal, colonne des comptes figée */
+      .defilement-dispo { overflow-x: auto; padding-bottom: 4px; }
+      .table-dispo { table-layout: fixed; width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; }
+      .table-dispo th, .table-dispo td { padding: 8px 10px; white-space: nowrap; }
+      .table-dispo th:first-child, .table-dispo td:first-child {
+        width: 200px; min-width: 200px; position: sticky; left: 0; z-index: 1;
+        background: var(--fond, Canvas); }
+      .table-dispo th:not(:first-child), .table-dispo td:not(:first-child) { width: 150px; min-width: 150px; }
       .table-dispo td.num { font-size: 1.1em; font-weight: 700; }
       .table-dispo .mois-courant { background: color-mix(in srgb, var(--accent) 10%, transparent); }
       .table-dispo th.mois-courant { color: var(--accent); }
@@ -73,7 +71,7 @@ export function afficherAccueil(conteneur) {
     </section>
     <section data-ref="section-dispo">
       <h2>Argent disponible</h2>
-      <div class="defilement">
+      <div class="defilement defilement-dispo">
         <table class="table-dispo">
           <thead><tr data-ref="entete-dispo"></tr></thead>
           <tbody data-ref="corps-dispo"></tbody>
@@ -88,16 +86,13 @@ export function afficherAccueil(conteneur) {
     <section>
       <div class="tuiles" data-ref="tuiles"></div>
     </section>`;
-
   const $ = ref => conteneur.querySelector(`[data-ref="${ref}"]`);
-
-  // ---------- Argent disponible (M-1 à M+3), calculé dans provisions-calcul.js ----------
+  // ---------- Argent disponible (M-1 à M+12), calculé dans provisions-calcul.js ----------
   const now = moisCourant();
   const moisEnCours = moisTexte(now.annee, now.mois);
   const listeMois = DECALAGES_MOIS.map(n => moisDecale(moisEnCours, n));
   const dispo = calculerArgentDisponible(listeMois);
   $('section-dispo').hidden = dispo.length === 0;
-
   $('entete-dispo').append(creer('th', null, 'Compte'));
   for (const mois of listeMois) {
     const courant = mois === moisEnCours;
@@ -119,7 +114,6 @@ export function afficherAccueil(conteneur) {
     }
     $('corps-dispo').append(tr);
   }
-
   // ---------- Soldes actuels ----------
   // Solde = solde initial + opérations réalisées après la date du solde initial
   const comptes = db.lire(`
@@ -133,10 +127,8 @@ export function afficherAccueil(conteneur) {
     WHERE c.actif = 1 AND c.type <> 'Externe'
     GROUP BY c.id
     ORDER BY c.ordre_affichage, c.nom`);
-
   // Reste à vivre du mois, par compte courant
   const resteAVivre = new Map(calculerResteAVivre().map(r => [r.id, r]));
-
   // Un groupe par compte courant actif, puis ses comptes épargne
   const groupes = new Map();
   for (const c of comptes) {
@@ -149,9 +141,7 @@ export function afficherAccueil(conteneur) {
   }
   const liste = [...groupes.values()];
   if (orphelins.comptes.length > 0) liste.push(orphelins);
-
   $('vide').hidden = liste.length > 0;
-
   for (const g of liste) {
     const total = g.comptes.reduce((somme, c) => somme + c.solde, 0);
     const bloc = creer('div', g.orphelin ? 'groupe orphelin' : 'groupe');
@@ -179,7 +169,6 @@ export function afficherAccueil(conteneur) {
     bloc.append(cartes);
     $('groupes').append(bloc);
   }
-
   // ---------- Tuiles ----------
   for (const f of FONCTIONS_PRINCIPALES) $('tuiles-principales').append(tuile(f));
   for (const f of AUTRES_FONCTIONS) $('tuiles').append(tuile(f));
