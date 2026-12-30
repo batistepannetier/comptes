@@ -10,9 +10,12 @@ const libelleType = v => TYPES_PROVISION.find(t => t.valeur === v)?.libelle ?? v
 const suffixe = p => (p.type === 'annuelle' ? ' / an' : ' / mois');
 const anneeDe = texte => (texte ? Number(texte.slice(0, 4)) : null);
 const somme = t => t.reduce((s, x) => s + x, 0);
+const DELAI_SAISIE = 600; // ms d'attente avant de recalculer quand on change la période
 
 // Période analysée, conservée quand on quitte l'écran
-const etat = { mode: 'mois', mois: '', annee: null };
+// focus : champ de période à remettre au premier plan après le recalcul ; defilement : position de la page
+// compte : compte courant affiché ('' = tous)
+const etat = { mode: 'mois', mois: '', annee: null, compte: '', focus: null, defilement: null };
 
 function creer(balise, classe, texte) {
   const e = document.createElement(balise);
@@ -20,12 +23,14 @@ function creer(balise, classe, texte) {
   if (texte !== undefined) e.textContent = texte;
   return e;
 }
+
 function option(valeur, texte) {
   const o = document.createElement('option');
   o.value = valeur;
   o.textContent = texte;
   return o;
 }
+
 function bouton(texte, classes, action) {
   const b = creer('button', classes, texte);
   b.type = 'button';
@@ -77,8 +82,10 @@ export function afficherProvisions(conteneur) {
     || nomCompte(a.compte_id).localeCompare(nomCompte(b.compte_id), 'fr')
     || chemin(a.rubrique_id).localeCompare(chemin(b.rubrique_id), 'fr', { sensitivity: 'base' })
     || a.mois_debut.localeCompare(b.mois_debut));
+  // Provisions affichées : toutes, ou celles du compte choisi
+  if (etat.compte && !courants.some(c => String(c.id) === etat.compte)) etat.compte = '';
+  const affichees = etat.compte ? provisions.filter(p => String(p.compte_id) === etat.compte) : provisions;
   const calculs = new Map(calculerProvisions(annee, moisIdx).map(p => [p.id, p]));
-
   const statut = p => {
     if (!p.actif) return 'Inactive';
     if (p.mois_fin && p.mois_fin < moisActuel) return 'Terminée';
@@ -93,7 +100,6 @@ export function afficherProvisions(conteneur) {
 
   conteneur.innerHTML = `
     <p><a href="#/" class="retour">← Retour à l'accueil</a></p>
-
     <section>
       <h2 data-ref="titre-form">Ajouter une provision</h2>
       <form data-ref="form" class="form-operation" novalidate>
@@ -124,7 +130,6 @@ export function afficherProvisions(conteneur) {
         </div>
       </form>
     </section>
-
     <section data-ref="bloc-nouveau" hidden>
       <h2 data-ref="titre-nouveau"></h2>
       <p class="discret aide" data-ref="aide-nouveau"></p>
@@ -140,7 +145,6 @@ export function afficherProvisions(conteneur) {
         </div>
       </form>
     </section>
-
     <section>
       <div class="entete-section">
         <h2>Provisions</h2>
@@ -150,6 +154,9 @@ export function afficherProvisions(conteneur) {
         </div>
       </div>
       <div class="actions-ligne" style="flex-wrap: wrap; gap: 16px; margin-bottom: 10px;">
+        <label class="ligne-label">Compte
+          <select data-ref="filtre-compte"></select>
+        </label>
         <label class="ligne-label">Analyser
           <select data-ref="mode">
             <option value="mois">un mois</option>
@@ -162,7 +169,7 @@ export function afficherProvisions(conteneur) {
         </label>
       </div>
       <p class="discret aide" data-ref="aide-analyse"></p>
-      <p class="message" data-ref="vide" hidden>Aucune provision pour l'instant.</p>
+      <p class="message" data-ref="vide" hidden></p>
       <div class="defilement">
         <table>
           <thead><tr data-ref="entetes"></tr></thead>
@@ -171,7 +178,6 @@ export function afficherProvisions(conteneur) {
         </table>
       </div>
     </section>
-
     <section data-ref="bloc-detail" hidden>
       <div class="entete-section">
         <h2 data-ref="titre-detail"></h2>
@@ -190,6 +196,7 @@ export function afficherProvisions(conteneur) {
         </table>
       </div>
     </section>`;
+
   const $ = ref => conteneur.querySelector(`[data-ref="${ref}"]`);
 
   async function sauvegarder(texte) {
@@ -248,6 +255,7 @@ export function afficherProvisions(conteneur) {
     $('form').reset();
     $('debut-mois').value = moisActuel;
     $('debut-an').value = String(now.annee);
+    if (courants.some(c => c.actif && String(c.id) === etat.compte)) $('compte').value = etat.compte;
     rubriqueIds = [];
     majCascade();
     majType();
@@ -306,8 +314,8 @@ export function afficherProvisions(conteneur) {
     if (!montant || montant < 0) return message('Saisis un montant positif (exemple : 1000,00).', 'erreur');
     const periode = lirePeriodeForm(type);
     if (periode.erreur) return message(periode.erreur, 'erreur');
-    const cible = { mois_debut: periode.debut, mois_fin: periode.fin };
 
+    const cible = { mois_debut: periode.debut, mois_fin: periode.fin };
     // Pas deux provisions actives sur le même compte et la même rubrique sur des périodes qui se chevauchent
     const conflit = provisions.find(q => q.id !== enEdition?.id && q.actif
       && q.compte_id === compteId && q.rubrique_id === rubrique && chevauche(q, cible));
@@ -362,7 +370,6 @@ export function afficherProvisions(conteneur) {
     const montant = lireMontant($('nv-montant').value);
     if (!montant || montant < 0) return message('Saisis un montant positif (exemple : 1100,00).', 'erreur');
     if (montant === p.montant) return message("Le montant est identique à l'actuel.", 'erreur');
-
     let debut;
     if (p.type === 'mensuelle') {
       debut = $('nv-mois').value;
@@ -380,7 +387,6 @@ export function afficherProvisions(conteneur) {
       return message(`Cette provision se termine en ${libelleDate(p, p.mois_fin)} : ` +
                      'change plutôt le montant de la provision suivante.', 'erreur');
     }
-
     const finAncienne = moisDecale(debut, -1);
     try {
       db.executer('BEGIN');
@@ -399,23 +405,41 @@ export function afficherProvisions(conteneur) {
   });
 
   // ---------- Période analysée ----------
+  // Le champ mois envoie un « change » à chaque chiffre tapé ou à chaque flèche : on attend que la saisie
+  // soit stable avant de recalculer, puis on remet le curseur dans le champ et la page à sa position.
+  $('filtre-compte').append(option('', 'Tous les comptes'),
+    ...courants.map(c => option(String(c.id), c.actif ? c.nom : `${c.nom} (inactif)`)));
+  $('filtre-compte').value = etat.compte;
   $('mode').value = etat.mode;
   $('mois').value = etat.mois;
   $('annee').value = String(etat.annee);
   $('bloc-mois').hidden = parAnnee;
   $('bloc-annee').hidden = !parAnnee;
-  $('mode').addEventListener('change', () => { etat.mode = $('mode').value; afficherProvisions(conteneur); });
-  $('mois').addEventListener('change', () => {
-    if (!$('mois').value) return;
-    etat.mois = $('mois').value;
+
+  function recalculer(champ) {
+    etat.focus = champ;
+    etat.defilement = window.scrollY;
     afficherProvisions(conteneur);
-  });
-  $('annee').addEventListener('change', () => {
+  }
+  let minuteur = null;
+  const plusTard = action => { clearTimeout(minuteur); minuteur = setTimeout(action, DELAI_SAISIE); };
+
+  $('filtre-compte').addEventListener('change', () => { etat.compte = $('filtre-compte').value; recalculer('filtre-compte'); });
+  $('mode').addEventListener('change', () => { etat.mode = $('mode').value; recalculer(null); });
+  $('mois').addEventListener('change', () => plusTard(() => {
+    const v = $('mois').value;
+    if (!/^\d{4}-\d{2}$/.test(v) || v === etat.mois) return;
+    etat.mois = v;
+    recalculer('mois');
+  }));
+  $('annee').addEventListener('change', () => plusTard(() => {
     const a = Number($('annee').value);
     if (!Number.isInteger(a) || a < 2000 || a > 2100) return message('Année invalide (2000 à 2100).', 'erreur');
+    if (a === etat.annee) return;
     etat.annee = a;
-    afficherProvisions(conteneur);
-  });
+    recalculer('annee');
+  }));
+
   $('aide-analyse').textContent = parAnnee
     ? `Restant ${annee} : pour une annuelle, provision − dépensé tant que l'année n'est pas terminée ; pour une ` +
       'mensuelle, le mois en cours et les mois à venir. Une période terminée est close (restant à 0). ' +
@@ -433,7 +457,10 @@ export function afficherProvisions(conteneur) {
        ['Restant (mois)', 'num'], [`Dépensé / prévu ${annee}`, 'num'],
        ['Statut'], ['Actions', 'col-actions']];
   $('entetes').replaceChildren(...entetes.map(([texte, classe]) => creer('th', classe, texte)));
-  $('vide').hidden = provisions.length > 0;
+  $('vide').hidden = affichees.length > 0;
+  $('vide').textContent = provisions.length === 0
+    ? "Aucune provision pour l'instant."
+    : 'Aucune provision pour ce compte.';
 
   const valeurs = c => (parAnnee
     ? [c.prevuAn, c.depenseAn, c.restantAnnee, c.depassementAn]
@@ -442,12 +469,11 @@ export function afficherProvisions(conteneur) {
   const totauxAn = { depense: 0, prevu: 0 };
   let nbCalculees = 0;
 
-  for (const p of provisions) {
+  for (const p of affichees) {
     const calcul = calculs.get(p.id); // absent si inactive ou hors période pour l'année analysée
     const c = calcul && (parAnnee || calcul.couvert[moisIdx]) ? calcul : null;
     const tr = document.createElement('tr');
     if (!p.actif || statut(p) === 'Terminée') tr.className = 'inactif';
-
     const tdRubrique = creer('td', null, nomRubrique(p.rubrique_id));
     tdRubrique.title = chemin(p.rubrique_id); // chemin complet au survol
     tr.append(
@@ -456,7 +482,6 @@ export function afficherProvisions(conteneur) {
       creer('td', null, libelleType(p.type)),
       creer('td', 'num', `${euros(p.montant)}${suffixe(p)}`),
       creer('td', null, periodeTexte(p)));
-
     if (c) {
       nbCalculees++;
       const v = valeurs(c);
@@ -481,7 +506,6 @@ export function afficherProvisions(conteneur) {
       for (let k = 0; k < 4; k++) tr.append(creer('td', 'num discret', '—'));
     }
     tr.append(creer('td', null, statut(p)));
-
     const tdActions = creer('td', 'col-actions');
     const actions = creer('div', 'actions-ligne');
     const btnDetail = bouton('Détail', 'petit secondaire', () => afficherDetail(p));
@@ -513,11 +537,11 @@ export function afficherProvisions(conteneur) {
 
   // ---------- Export Excel (mêmes colonnes que l'import) ----------
   function exporter() {
-    if (provisions.length === 0) return message('Aucune provision à exporter.', 'erreur');
+    if (affichees.length === 0) return message('Aucune provision à exporter.', 'erreur');
     if (!window.XLSX) {
       return message("Export impossible : la bibliothèque lib/xlsx.full.min.js n'est pas chargée.", 'erreur');
     }
-    const lignes = provisions.map(p => {
+    const lignes = affichees.map(p => {
       const n = noms(p.rubrique_id);
       const annuelle = p.type === 'annuelle';
       return [
@@ -536,7 +560,7 @@ export function afficherProvisions(conteneur) {
     XLSX.utils.book_append_sheet(classeur, feuille, 'Provisions');
     const date = new Date().toLocaleDateString('sv'); // AAAA-MM-JJ
     XLSX.writeFile(classeur, `provisions_${date}.xlsx`);
-    message(`${provisions.length} provision(s) exportée(s).`, 'succes');
+    message(`${affichees.length} provision(s) exportée(s).`, 'succes');
   }
   $('exporter').addEventListener('click', exporter);
 
@@ -546,7 +570,6 @@ export function afficherProvisions(conteneur) {
     if (!c) return;
     $('bloc-detail').hidden = false;
     $('titre-detail').textContent = `${chemin(p.rubrique_id)} — ${nomCompte(p.compte_id)} — ${annee}`;
-
     if (p.type === 'annuelle') {
       $('resume-detail').textContent = annee < now.annee
         ? `Année terminée : ${euros(c.depenseAn)} dépensés sur ${euros(p.montant)}. La provision est close.`
@@ -559,13 +582,11 @@ export function afficherProvisions(conteneur) {
         `Provision mensuelle de ${euros(p.montant)} : ${euros(c.depenseAn)} dépensés sur ${annee}, ` +
         `reste ${euros(c.restantAnnee)} sur le mois en cours et les mois à venir.`;
     }
-
     const historique = provisions
       .filter(q => q.compte_id === p.compte_id && q.rubrique_id === p.rubrique_id)
       .sort((a, b) => a.mois_debut.localeCompare(b.mois_debut));
     $('historique').replaceChildren(...historique.map(q => creer('li', q.id === p.id ? 'fort' : null,
       `${periodeTexte(q)} : ${euros(q.montant)}${suffixe(q)} (${libelleType(q.type)}, ${statut(q).toLowerCase()})`)));
-
     const surligne = !parAnnee || annee === now.annee;
     const lignes = MOIS.map((nom, m) => {
       const tr = document.createElement('tr');
@@ -613,4 +634,14 @@ export function afficherProvisions(conteneur) {
   }
 
   modeAjout();
+
+  // Après un changement de période : même position dans la page, curseur dans le champ modifié
+  if (etat.defilement !== null) {
+    window.scrollTo(0, etat.defilement);
+    etat.defilement = null;
+  }
+  if (etat.focus) {
+    $(etat.focus)?.focus({ preventScroll: true });
+    etat.focus = null;
+  }
 }
