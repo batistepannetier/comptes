@@ -5,36 +5,39 @@ import { calculerProvisions, moisCourant, moisTexte } from '../provisions-calcul
 const STATUTS = { realisee: 'Réalisée', prevue: 'Prévue' };
 const TYPE_EXTERNE = 'Externe';
 const TYPES = [
-  { valeur: 'hors-comptes',  libelle: 'Tout sauf mouvements entre comptes' },
-  { valeur: 'tout',          libelle: 'Tout' },
-  { valeur: 'principale',    libelle: 'Dépenses et revenus' },
-  { valeur: 'organisme',     libelle: 'Remboursements par un organisme ou une personne' },
-  { valeur: 'compte',        libelle: 'Mouvements entre comptes' },
-  { valeur: 'provisions',    libelle: 'Provisions (mensuelles et annuelles)' },
+  { valeur: 'tout',           libelle: 'Tout' },
+  { valeur: 'depenses',       libelle: 'Dépenses' },
+  { valeur: 'revenus',        libelle: 'Revenus' },
+  { valeur: 'principale',     libelle: 'Dépenses et revenus' },
+  { valeur: 'compte',         libelle: 'Mouvements entre comptes' },
+  { valeur: 'organisme',      libelle: 'Remboursements par un organisme ou une personne' },
+  { valeur: 'provisions',     libelle: 'Provisions (mensuelles et annuelles)' },
   { valeur: 'prov-mensuelle', libelle: 'Provisions mensuelles' },
-  { valeur: 'prov-annuelle', libelle: 'Provisions annuelles' },
+  { valeur: 'prov-annuelle',  libelle: 'Provisions annuelles' },
 ];
 // Condition SQL sur les opérations (type absent = aucune opération pour ce type)
+const PRINCIPALE = 'o.operation_liee_id IS NULL AND o.contrepartie_id IS NULL';
 const CONDITIONS_TYPE = {
   'tout': null,
-  'hors-comptes': 'o.contrepartie_id IS NULL',
-  'principale': 'o.operation_liee_id IS NULL AND o.contrepartie_id IS NULL',
-  'organisme': 'o.operation_liee_id IS NOT NULL AND o.contrepartie_id IS NULL',
+  'depenses': `${PRINCIPALE} AND o.montant_total < 0`,
+  'revenus': `${PRINCIPALE} AND o.montant_total > 0`,
+  'principale': PRINCIPALE,
   'compte': 'o.contrepartie_id IS NOT NULL',
+  'organisme': 'o.operation_liee_id IS NOT NULL AND o.contrepartie_id IS NULL',
 };
 // Types de provisions affichés selon le filtre « Type »
 const PROVISIONS_TYPE = {
   'tout': ['mensuelle', 'annuelle'],
-  'hors-comptes': ['mensuelle', 'annuelle'],
   'provisions': ['mensuelle', 'annuelle'],
   'prov-mensuelle': ['mensuelle'],
   'prov-annuelle': ['annuelle'],
 };
 const LIMITE = 300;
-const DEFAUT = { compte: '', mois: '', statut: 'prevue', type: 'hors-comptes', rubrique: '', texte: '' };
-// Filtres conservés quand on quitte l'écran
-const filtres = { ...DEFAUT };
 const aujourdhui = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-JJ
+// Filtres par défaut : tous les comptes, mois en cours, tous statuts, tout type, toutes les rubriques
+const defauts = () => ({ compte: '', mois: aujourdhui().slice(0, 7), statut: '', type: 'tout', rubrique: '', texte: '' });
+// Filtres conservés quand on quitte l'écran
+const filtres = defauts();
 const moisFr = iso => (iso ? `${iso.slice(5, 7)}/${iso.slice(0, 4)}` : '—');
 // Type « Externe » reconnu quelle que soit la casse ou les espaces
 const typeEstExterne = type => normaliser(String(type ?? '')).trim() === normaliser(TYPE_EXTERNE);
@@ -187,9 +190,9 @@ export function afficherSuivi(conteneur) {
         <label>Mois d'imputation <input data-ref="f-mois" type="month"></label>
         <label>Statut
           <select data-ref="f-statut">
+            <option value="">Toutes</option>
             <option value="prevue">Prévues (pas encore passées)</option>
             <option value="realisee">Réalisées</option>
-            <option value="">Toutes</option>
           </select>
         </label>
         <label>Type <select data-ref="f-type"></select></label>
@@ -244,16 +247,19 @@ export function afficherSuivi(conteneur) {
   }
   const CHAMPS = { compte: 'f-compte', mois: 'f-mois', statut: 'f-statut', type: 'f-type', rubrique: 'f-rubrique', texte: 'f-texte' };
   function appliquerFiltresAuxChamps() {
+    const parDefaut = defauts();
     for (const [cle, ref] of Object.entries(CHAMPS)) {
       $(ref).value = filtres[cle];
-      filtres[cle] = $(ref).value; // si la valeur n'existe plus (compte supprimé…)
+      // Valeur qui n'existe plus (compte supprimé, ancien type…) : on revient à la valeur par défaut
+      if ($(ref).value !== filtres[cle]) $(ref).value = parDefaut[cle];
+      filtres[cle] = $(ref).value;
     }
   }
   for (const [cle, ref] of Object.entries(CHAMPS)) {
     $(ref).addEventListener('input', () => { filtres[cle] = $(ref).value; dessiner(); });
   }
   $('reinit').addEventListener('click', () => {
-    Object.assign(filtres, DEFAUT);
+    Object.assign(filtres, defauts());
     appliquerFiltresAuxChamps();
     dessiner();
   });
@@ -730,10 +736,10 @@ export function afficherSuivi(conteneur) {
     const deb = cotes.find(c => c.montant_total < 0);
     const cred = cotes.find(c => c !== deb);
     if (cotes.length !== 2 || !deb || !cred) {
-      return message("Virement incomplet : impossible de retrouver ses deux côtés.", 'erreur');
+      return message('Virement incomplet : impossible de retrouver ses deux côtés.', 'erreur');
     }
     if (deb.virement_id !== null || cred.virement_id !== null) {
-      return message('Ce virement a déjà été réglé : annule d\'abord le virement dans « Remboursements entre comptes ».', 'erreur');
+      return message("Ce virement a déjà été réglé : annule d'abord le virement dans « Remboursements entre comptes ».", 'erreur');
     }
     if (deb.nb_lignes > 1 || cred.nb_lignes > 1) {
       return message('Ce virement est réparti sur plusieurs mois : il ne peut pas être modifié ici.', 'erreur');
