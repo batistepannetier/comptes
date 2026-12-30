@@ -1,7 +1,7 @@
 import * as db from '../db.js';
 import { euros } from '../outils.js';
 import {
-  calculerResteAVivre, calculerProvisions, moisCourant, moisTexte, moisDecale, formatMois,
+  calculerResteAVivre, moisCourant, moisTexte, moisDecale, formatMois,
 } from '../provisions-calcul.js';
 
 // Fonctions les plus utilisées : zone en haut de la page
@@ -53,82 +53,127 @@ function tuile(f) {
   return t;
 }
 
+const somme = t => t.reduce((s, x) => s + x, 0);
+
+// Partage un montant (centimes) en n parts entières ; le reste va sur la dernière
+function partager(montant, n) {
+  const part = Math.trunc(montant / n);
+  const parts = Array(n).fill(part);
+  parts[n - 1] += montant - part * n;
+  return parts;
+}
+
+// Mois d'une provision au format AAAA-MM, quel que soit le format stocké (AAAA, AAAA-MM ou AAAA-MM-JJ)
+function normaliserMois(texte, finAnnee) {
+  if (!texte) return null;
+  const t = String(texte).trim();
+  if (/^\d{4}$/.test(t)) return `${t}-${finAnnee ? '12' : '01'}`;
+  return t.slice(0, 7);
+}
+
 /**
  * Argent disponible d'un mois, par compte courant actif :
- *   revenus − dépenses imputés sur le mois (réalisés et prévus, quote-part des échelonnements)
- *   − provisions encore réservées sur le mois.
- * - Comptés : les opérations du compte courant et des comptes épargne qui lui sont rattachés
- *   (un virement entre eux s'annule).
- * - Exclus : la part d'une dépense prise dans une réserve (l'argent sort de la boîte de réserve).
- * - Provisions : partie non encore dépensée. Une provision mensuelle d'un mois terminé est libérée ;
- *   une provision annuelle n'est libérée qu'à la fin de son année.
+ *   revenus − dépenses imputés sur le mois − provisions encore réservées sur le mois.
+ * - Seules les opérations et provisions du compte courant lui-même sont comptées
+ *   (les comptes épargne, même rattachés, sont exclus).
+ * - Opérations réalisées et prévues ; pour un échelonnement, la quote-part du mois.
+ * - La part d'une dépense prise dans une réserve est exclue.
+ * - Provisions actives, y compris « à venir » : on retire la partie pas encore dépensée.
+ *   Mensuelle : montant du mois − dépenses du mois ; un mois passé est libéré (0).
+ *   Annuelle : 1/12 par mois − dépenses du mois, dans la limite de ce qui reste sur l'année ;
+ *   libérée à la fin de son année.
  * Renvoie [{ id, nom, mois: [{ mois, revenus, depenses, provisions, dispo }] }]
  */
-function calculerArgentDisponible(listeMois) {
+function calculerArgentDisponible(listeMois, moisEnCours) {
   const courants = db.lire(
     "SELECT id, nom FROM comptes WHERE actif = 1 AND type = 'Courant' ORDER BY ordre_affichage, nom");
   if (courants.length === 0) return [];
+  const estCourant = new Set(courants.map(c => c.id));
+  const anneeEnCours = Number(moisEnCours.slice(0, 4));
+  const parents = new Map(db.lire('SELECT id, parent_id FROM rubriques').map(r => [r.id, r.parent_id]));
 
-  // Compte courant de rattachement de chaque compte (courant = lui-même, épargne = son courant)
-  const monde = new Map();
-  for (const c of db.lire('SELECT id, type, compte_rattachement_id FROM comptes')) {
-    if (c.type === 'Courant') monde.set(c.id, c.id);
-    else if (c.type === 'Epargne' && c.compte_rattachement_id) monde.set(c.id, c.compte_rattachement_id);
+  // Années touchées par l'affichage (les provisions annuelles se calculent sur l'année entière)
+  const annees = [...new Set(listeMois.map(m => Number(m.slice(0, 4))))];
+  const debut = `${Math.min(...annees)}-01-01`;
+  const fin = `${Math.max(...annees)}-12-01`;
+
+  // Provisions actives des comptes courants
+  const provisions = db.lire(
+    'SELECT id, compte_id, rubrique_id, type, montant, mois_debut, mois_fin FROM provisions WHERE actif = 1')
+    .filter(p => estCourant.has(p.compte_id))
+    .map(p => ({
+      ...p,
+      debut: normaliserMois(p.mois_debut, false),
+      fin: normaliserMois(p.mois_fin, true),
+      depenses: new Map(), // 'AAAA-MM' → montant dépensé (positif)
+    }))
+    .filter(p => p.debut);
+  const couvre = (p, mois) => p.debut <= mois && (p.fin === null || p.fin >= mois);
+  const index = new Map(); // `${compte}|${rubrique}` → provisions
+  for (const p of provisions) {
+    const cle = `${p.compte_id}|${p.rubrique_id}`;
+    if (!index.has(cle)) index.set(cle, []);
+    index.get(cle).push(p);
   }
 
-  // Revenus et dépenses par compte courant et par mois d'imputation
-  const premier = `${listeMois[0]}-01`;
-  const dernier = `${listeMois[listeMois.length - 1]}-01`;
-  const flux = new Map(); // `${courant}|${mois}` → { revenus, depenses }
-  for (const l of db.lire(`
-    SELECT o.compte_id, substr(l.mois_imputation, 1, 7) AS mois,
-           SUM(CASE WHEN l.montant > 0 THEN l.montant ELSE 0 END) AS revenus,
-           SUM(CASE WHEN l.montant < 0 THEN -l.montant ELSE 0 END) AS depenses
+  // Lignes des comptes courants (hors part réserve) sur les années concernées
+  const flux = new Map(); // `${compte}|${mois}` → { revenus, depenses }
+  const lignes = db.lire(`
+    SELECT o.compte_id, l.rubrique_id, l.montant, substr(l.mois_imputation, 1, 7) AS mois
     FROM lignes_operation l
     JOIN operations o ON o.id = l.operation_id
-    WHERE l.reserve_id IS NULL AND l.mois_imputation BETWEEN ? AND ?
-    GROUP BY o.compte_id, substr(l.mois_imputation, 1, 7)`, [premier, dernier])) {
-    const w = monde.get(l.compte_id);
-    if (!w) continue;
-    const cle = `${w}|${l.mois}`;
+    WHERE l.reserve_id IS NULL AND l.mois_imputation BETWEEN ? AND ?`, [debut, fin]);
+  for (const l of lignes) {
+    if (!estCourant.has(l.compte_id)) continue;
+    const cle = `${l.compte_id}|${l.mois}`;
     const f = flux.get(cle) ?? { revenus: 0, depenses: 0 };
-    f.revenus += l.revenus;
-    f.depenses += l.depenses;
+    if (l.montant > 0) f.revenus += l.montant; else f.depenses -= l.montant;
     flux.set(cle, f);
-  }
-
-  // Provisions encore réservées, par compte courant et par mois
-  const now = moisCourant();
-  const moisEnCours = moisTexte(now.annee, now.mois);
-  const parAnnee = new Map();
-  const provisionsDe = annee => {
-    if (!parAnnee.has(annee)) parAnnee.set(annee, calculerProvisions(annee, 0));
-    return parAnnee.get(annee);
-  };
-  const provisionsMois = (courant, mois) => {
-    const annee = Number(mois.slice(0, 4));
-    const m = Number(mois.slice(5, 7)) - 1;
-    const termine = mois < moisEnCours;
-    let total = 0;
-    for (const p of provisionsDe(annee)) {
-      if (monde.get(p.compte_id) !== courant || !p.couvert[m]) continue;
-      if (p.type === 'mensuelle') {
-        if (!termine) total += p.restant[m];             // mois terminé : provision libérée
-      } else if (annee >= now.annee) {                   // année terminée : provision libérée
-        total += termine
-          ? Math.max(0, p.charge[m] - p.depenses[m])     // mois passé de l'année en cours : toujours réservée
-          : p.restant[m];
+    // Rattachement à la provision la plus précise qui couvre ce mois
+    for (let r = l.rubrique_id; r != null; r = parents.get(r)) {
+      const p = index.get(`${l.compte_id}|${r}`)?.find(q => couvre(q, l.mois));
+      if (p) {
+        p.depenses.set(l.mois, (p.depenses.get(l.mois) ?? 0) - l.montant);
+        break;
       }
     }
-    return total;
-  };
+  }
+
+  // Reports en réserve du non-consommé des provisions annuelles
+  const reports = new Map();
+  for (const r of db.lire(`
+    SELECT provision_id, annee_provision, SUM(montant) AS total FROM mouvements_reserve
+    WHERE type = 'report' AND provision_id IS NOT NULL GROUP BY provision_id, annee_provision`)) {
+    reports.set(`${r.provision_id}|${r.annee_provision}`, r.total);
+  }
+
+  const pad = n => String(n).padStart(2, '0');
+  const moisDeLAnnee = annee => Array.from({ length: 12 }, (_, k) => `${annee}-${pad(k + 1)}`);
+
+  // Partie encore réservée d'une provision sur un mois
+  function reserveSurMois(p, mois) {
+    if (!couvre(p, mois)) return 0;
+    const depense = Math.max(0, p.depenses.get(mois) ?? 0);
+    if (p.type === 'mensuelle') {
+      if (mois < moisEnCours) return 0; // mois terminé : provision libérée
+      return Math.max(0, p.montant - depense);
+    }
+    const annee = Number(mois.slice(0, 4));
+    if (annee < anneeEnCours) return 0; // année terminée : provision libérée
+    const tousMois = moisDeLAnnee(annee);
+    const parts = partager(p.montant, 12);
+    const depenseAn = somme(tousMois.map(m => (couvre(p, m) ? Math.max(0, p.depenses.get(m) ?? 0) : 0)));
+    const nonConsomme = Math.max(0, p.montant - depenseAn - (reports.get(`${p.id}|${annee}`) ?? 0));
+    const k = Number(mois.slice(5, 7)) - 1;
+    return Math.min(Math.max(0, parts[k] - depense), nonConsomme);
+  }
 
   return courants.map(c => ({
     ...c,
     mois: listeMois.map(mois => {
       const f = flux.get(`${c.id}|${mois}`) ?? { revenus: 0, depenses: 0 };
-      const provisions = provisionsMois(c.id, mois);
-      return { mois, ...f, provisions, dispo: f.revenus - f.depenses - provisions };
+      const prov = somme(provisions.filter(p => p.compte_id === c.id).map(p => reserveSurMois(p, mois)));
+      return { mois, ...f, provisions: prov, dispo: f.revenus - f.depenses - prov };
     }),
   }));
 }
@@ -175,7 +220,7 @@ export function afficherAccueil(conteneur) {
   const now = moisCourant();
   const moisEnCours = moisTexte(now.annee, now.mois);
   const listeMois = DECALAGES_MOIS.map(n => moisDecale(moisEnCours, n));
-  const dispo = calculerArgentDisponible(listeMois);
+  const dispo = calculerArgentDisponible(listeMois, moisEnCours);
   $('section-dispo').hidden = dispo.length === 0;
 
   $('entete-dispo').append(creer('th', null, 'Compte'));
