@@ -183,7 +183,7 @@ export function afficherSuivi(conteneur) {
         <table>
           <thead><tr>
             <th>Date banque</th><th>Compte</th><th>Rubrique</th><th>Détail</th><th>Imputation</th>
-            <th class="num" data-ref="entete-montant">Montant</th><th class="num">Estimé</th><th>Statut</th>
+            <th class="num" data-ref="entete-montant">Montant</th><th>Statut</th>
             <th class="col-actions">Actions</th>
           </tr></thead>
           <tbody data-ref="liste"></tbody>
@@ -336,7 +336,6 @@ export function afficherSuivi(conteneur) {
       creer('td', null, libelle),
       creer('td', null, moisFr(`${mois}-01`)),
       tdMontant,
-      creer('td', 'num discret', ''),
       creer('td', null, 'Provision'),
       tdActions);
     return tr;
@@ -373,7 +372,6 @@ export function afficherSuivi(conteneur) {
         creer('td', null, texteDetail(o)),
         creer('td', null, imputation(o)),
         tdMontant,
-        creer('td', 'num discret', o.montant_estime !== null ? euros(o.montant_estime) : ''),
         creer('td', null, STATUTS[o.statut] ?? o.statut));
       const tdActions = creer('td', 'col-actions');
       const actions = creer('div', 'actions-ligne');
@@ -402,7 +400,7 @@ export function afficherSuivi(conteneur) {
       tr.className = fort ? 'ligne-total' : 'sous-ligne';
       const td = creer('td', null, libelle);
       td.colSpan = 5;
-      tr.append(td, creer('td', montant < 0 ? 'num negatif' : 'num', euros(montant)), creer('td'), creer('td'), creer('td'));
+      tr.append(td, creer('td', montant < 0 ? 'num negatif' : 'num', euros(montant)), creer('td'), creer('td'));
       return tr;
     };
     if (ops.length > 0 && provisions.length > 0) {
