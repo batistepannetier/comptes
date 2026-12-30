@@ -25,6 +25,12 @@ const filtres = { ...DEFAUT };
 const aujourdhui = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-JJ
 const moisFr = iso => (iso ? `${iso.slice(5, 7)}/${iso.slice(0, 4)}` : '—');
 
+function decalerMois(mois, n) {
+  const [a, m] = mois.split('-').map(Number);
+  const d = new Date(a, m - 1 + n, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
 // Répartit un montant (centimes, éventuellement négatif) au prorata ; le reste va sur le dernier
 function repartir(montant, poids) {
   if (poids.every(p => p === 0)) poids = poids.map(() => 1);
@@ -40,17 +46,25 @@ function creer(balise, classe, texte) {
   if (texte !== undefined) e.textContent = texte;
   return e;
 }
+
 function option(valeur, texte) {
   const o = document.createElement('option');
   o.value = valeur;
   o.textContent = texte;
   return o;
 }
+
 function bouton(texte, classes, action) {
   const b = creer('button', classes, texte);
   b.type = 'button';
   b.addEventListener('click', action);
   return b;
+}
+
+function champ(libelle, element) {
+  const label = creer('label');
+  label.append(document.createTextNode(libelle), element);
+  return label;
 }
 
 // Toutes les rubriques (actives ou non) avec leurs enfants
@@ -61,7 +75,6 @@ function chargerRubriques() {
   const tri = (a, b) => a.nom.localeCompare(b.nom, 'fr', { sensitivity: 'base' });
   for (const r of parId.values()) r.enfants.sort(tri);
   const racines = [...parId.values()].filter(r => r.parent_id === null).sort(tri);
-
   const chemin = id => {
     const noms = [];
     for (let r = parId.get(id); r; r = parId.get(r.parent_id)) noms.unshift(r.nom);
@@ -84,23 +97,39 @@ export function afficherSuivi(conteneur) {
   const { racines, parId, chemin, ancetres, descendants } = chargerRubriques();
   const comptes = db.lire('SELECT id, nom FROM comptes ORDER BY actif DESC, ordre_affichage, nom');
   let enEdition = null;
-  let rubriqueIds = []; // rubrique choisie dans le formulaire : [N1, N2, N3]
+  let rubriqueIds = []; // rubrique choisie dans le volet : [N1, N2, N3]
+  let lignes = [];      // répartition éditée (hors part réserve) : { mois: 'AAAA-MM', texte }
+  let lignesOrigine = []; // lignes en base (hors réserve) à l'ouverture : { montant, mois_imputation }
+  let partReserve = 0;  // montant (signé) pris dans une réserve, non modifiable ici
+  let lignesAuto = true; // la répartition suit le montant tant qu'on ne l'a pas modifiée à la main
+  let compteur = 0;
 
   conteneur.innerHTML = `
     <p><a href="#/" class="retour">← Retour à l'accueil</a></p>
-    <section data-ref="bloc-edition" hidden>
-      <h2 data-ref="titre-edition"></h2>
+    <section class="panneau" data-ref="bloc-edition" hidden>
+      <div class="entete-section">
+        <h2 data-ref="titre-edition"></h2>
+        <button type="button" class="petit secondaire" data-ref="fermer">Fermer</button>
+      </div>
       <p class="discret aide" data-ref="infos-edition"></p>
       <form data-ref="form" class="form-operation" novalidate>
         <div class="grille">
           <label>Montant (€) <input data-ref="montant" type="text" inputmode="decimal"></label>
           <label>Date banque (vide = prévue) <input data-ref="date" type="date"></label>
         </div>
-        <div class="grille" data-ref="bloc-rubrique">
+        <div class="grille grille-rubrique" data-ref="bloc-rubrique">
           <label>Niveau 1 <select data-ref="n1"></select></label>
           <label>Niveau 2 <select data-ref="n2"></select></label>
           <label>Niveau 3 <select data-ref="n3"></select></label>
-          <label class="pleine">Détail <input data-ref="detail" type="text" maxlength="200"></label>
+          <label>Détail <input data-ref="detail" type="text" maxlength="200"></label>
+        </div>
+        <div data-ref="bloc-lignes">
+          <p class="discret aide" data-ref="aide-reserve" hidden></p>
+          <div data-ref="lignes"></div>
+          <div class="pied-lignes a-droite">
+            <span data-ref="reste" class="reste" aria-live="polite"></span>
+          </div>
+          <p class="discret aide" data-ref="aide-remb" hidden></p>
         </div>
         <div class="boutons-form">
           <button type="submit">Enregistrer</button>
@@ -138,7 +167,16 @@ export function afficherSuivi(conteneur) {
           <tbody data-ref="liste"></tbody>
         </table>
       </div>
-    </section>`;
+    </section>
+    <style>
+      .form-operation .grille-rubrique { grid-template-columns: repeat(3, minmax(150px, 1fr)) minmax(200px, 2fr); }
+      @media (max-width: 900px) {
+        .form-operation .grille-rubrique { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+      }
+      .form-operation .pied-lignes.a-droite { justify-content: flex-end; }
+      .form-operation [data-ref="bloc-lignes"] { margin-top: 14px; }
+    </style>`;
+
   const $ = ref => conteneur.querySelector(`[data-ref="${ref}"]`);
 
   async function sauvegarder(texte) {
@@ -189,7 +227,6 @@ export function afficherSuivi(conteneur) {
     const where = [];
     const params = [];
     const surLignes = condition => `EXISTS (SELECT 1 FROM lignes_operation x WHERE x.operation_id = o.id AND ${condition})`;
-
     if (filtres.compte) { where.push('o.compte_id = ?'); params.push(Number(filtres.compte)); }
     if (filtres.statut) { where.push('o.statut = ?'); params.push(filtres.statut); }
     if (CONDITIONS_TYPE[filtres.type]) where.push(CONDITIONS_TYPE[filtres.type]);
@@ -204,7 +241,6 @@ export function afficherSuivi(conteneur) {
       where.push(`(o.libelle_bancaire LIKE ? OR ${surLignes('x.libelle_detail LIKE ?')})`);
       params.push(`%${texte}%`, `%${texte}%`);
     }
-
     const ops = db.lire(`
       SELECT o.id, o.compte_id, c.nom AS compte, o.statut, o.montant_total, o.montant_estime,
              o.date_banque, o.libelle_bancaire, o.operation_liee_id, o.contrepartie_id, o.virement_id,
@@ -220,7 +256,6 @@ export function afficherSuivi(conteneur) {
       GROUP BY o.id
       ORDER BY o.statut = 'prevue' DESC, o.date_banque DESC, MIN(l.mois_imputation) DESC, o.id DESC
       LIMIT ${LIMITE + 1}`, params);
-
     const tronque = ops.length > LIMITE;
     if (tronque) ops.pop();
     const total = ops.reduce((s, o) => s + o.montant_total, 0);
@@ -241,12 +276,11 @@ export function afficherSuivi(conteneur) {
         creer('td', o.montant_total < 0 ? 'num negatif' : 'num', euros(o.montant_total)),
         creer('td', 'num discret', o.montant_estime !== null ? euros(o.montant_estime) : ''),
         creer('td', null, STATUTS[o.statut] ?? o.statut));
-
       const tdActions = creer('td', 'col-actions');
       const actions = creer('div', 'actions-ligne');
       if (o.contrepartie_id === null) {
         actions.append(
-          bouton(o.statut === 'prevue' ? 'Pointer' : 'Modifier', 'petit secondaire', () => ouvrirEdition(o)),
+          bouton(o.statut === 'prevue' ? 'Pointer / modifier' : 'Modifier', 'petit secondaire', () => ouvrirEdition(o)),
           bouton('Supprimer', 'petit danger', () => supprimer(o)));
       } else if (o.operation_liee_id === null && o.virement_id === null) {
         // Virement saisi seul (contribution…), pas encore réglé : on peut le supprimer
@@ -262,11 +296,10 @@ export function afficherSuivi(conteneur) {
     }));
   }
 
-  // ---------- Rubriques en cascade (formulaire) ----------
+  // ---------- Rubriques en cascade (volet) ----------
   const selectsRubrique = [$('n1'), $('n2'), $('n3')];
   // Rubriques actives, plus celles déjà choisies (même si elles ont été désactivées depuis)
   const visibles = liste => liste.filter(r => r.actif || rubriqueIds.includes(r.id));
-
   function majCascade() {
     let liste = visibles(racines);
     selectsRubrique.forEach((s, k) => {
@@ -297,26 +330,164 @@ export function afficherSuivi(conteneur) {
     return r && !r.enfants.some(e => e.actif) ? r.id : null;
   }
 
-  // ---------- Pointage / modification ----------
+  // ---------- Répartition par mois (volet) ----------
+  const signeOp = () => (enEdition && enEdition.montant_total < 0 ? -1 : 1);
+  // Montant (positif) à répartir sur les mois = montant saisi − part prise dans la réserve
+  const aRepartir = () => {
+    const total = lireMontant($('montant').value);
+    return total === null ? null : total - Math.abs(partReserve);
+  };
+
+  // Répartition proposée quand le montant change : les mois passés ne bougent pas,
+  // l'écart va sur le mois en cours et les mois à venir (sinon sur le dernier mois)
+  function lignesSelonMontant() {
+    const cible = aRepartir();
+    if (cible === null || lignesOrigine.length === 0) return null;
+    const origine = lignesOrigine.map(l => ({ mois: l.mois_imputation.slice(0, 7), montant: Math.abs(l.montant) }));
+    const ecart = cible - origine.reduce((s, l) => s + l.montant, 0);
+    if (ecart !== 0) {
+      let indices = origine.map((_, k) => k);
+      if (origine.length > 1) {
+        const moisCourant = aujourdhui().slice(0, 7);
+        const futurs = indices.filter(k => origine[k].mois >= moisCourant);
+        indices = futurs.length > 0 ? futurs : [origine.length - 1];
+      }
+      const parts = repartir(ecart, indices.map(k => origine[k].montant));
+      indices.forEach((k, i) => { origine[k].montant += parts[i]; });
+      if (origine.some(l => l.montant < 0)) return null;
+    }
+    return origine.map(l => ({ cle: ++compteur, mois: l.mois, texte: montantPourSaisie(l.montant) }));
+  }
+
+  function blocLigne(l, i) {
+    const bloc = creer('div', 'ligne');
+    const mois = document.createElement('input');
+    mois.type = 'month';
+    mois.value = l.mois;
+    mois.addEventListener('change', () => { l.mois = mois.value; });
+    const montant = document.createElement('input');
+    montant.type = 'text';
+    montant.inputMode = 'decimal';
+    montant.placeholder = '0,00';
+    montant.value = l.texte;
+    montant.addEventListener('input', () => { l.texte = montant.value; lignesAuto = false; majReste(); });
+    const actions = creer('div', 'actions-ligne');
+    actions.append(
+      bouton('Échelonner…', 'petit secondaire', () => echelonner(i)),
+      bouton('Retirer', 'petit danger', () => retirer(i)));
+    bloc.append(champ("Mois d'imputation", mois), champ('Montant (€)', montant), actions);
+    return bloc;
+  }
+
+  function dessinerLignes() {
+    $('lignes').replaceChildren(...lignes.map((l, i) => blocLigne(l, i)));
+    majReste();
+  }
+
+  function majReste() {
+    const zone = $('reste');
+    const afficher = (texte, classe) => { zone.textContent = texte; zone.className = `reste ${classe}`; };
+    const cible = aRepartir();
+    if (cible === null) return afficher('Montant invalide.', 'erreur');
+    if (cible < 0) return afficher('Le montant est inférieur à la part prise dans la réserve.', 'erreur');
+    let somme = 0;
+    for (const l of lignes) {
+      const m = lireMontant(l.texte);
+      if (m === null) return afficher('Un montant mensuel est invalide.', 'erreur');
+      somme += m;
+    }
+    const ecart = cible - somme;
+    if (ecart === 0) afficher(cible === 0 ? '' : '✓ Répartition complète', 'succes');
+    else if (ecart > 0) afficher(`Reste à répartir : ${euros(ecart)}`, 'erreur');
+    else afficher(`Répartition supérieure au montant de ${euros(-ecart)}`, 'erreur');
+  }
+
+  function echelonner(i) {
+    const l = lignes[i];
+    const total = lireMontant(l.texte);
+    if (!total) return message(`Mois ${i + 1} : saisis d'abord le montant à échelonner.`, 'erreur');
+    if (!/^\d{4}-\d{2}$/.test(l.mois)) return message(`Mois ${i + 1} : choisis le premier mois.`, 'erreur');
+    const reponse = prompt(`Répartir ${euros(total)} sur combien de mois, à partir de ${moisFr(`${l.mois}-01`)} ?`, '12');
+    if (reponse === null) return;
+    const n = Number(reponse);
+    if (!Number.isInteger(n) || n < 2 || n > 120) return message('Indique un nombre de mois entre 2 et 120.', 'erreur');
+    const part = Math.trunc(total / n);
+    const mensualites = Array.from({ length: n }, (_, k) => ({
+      cle: ++compteur,
+      mois: decalerMois(l.mois, k),
+      texte: montantPourSaisie(k === n - 1 ? total - part * (n - 1) : part), // les centimes sur le dernier mois
+    }));
+    lignes.splice(i, 1, ...mensualites);
+    lignesAuto = false;
+    dessinerLignes();
+  }
+
+  function retirer(i) {
+    if (lignes.length === 1) {
+      lignes = [{ cle: ++compteur, mois: lignes[0].mois, texte: '' }];
+    } else {
+      lignes.splice(i, 1);
+    }
+    lignesAuto = false;
+    dessinerLignes();
+  }
+
+  // Le montant change : la répartition suit tant qu'on ne l'a pas modifiée à la main
+  $('montant').addEventListener('input', () => {
+    if (lignesAuto) {
+      const proposees = lignesSelonMontant();
+      if (proposees) {
+        lignes = proposees;
+        dessinerLignes();
+        return;
+      }
+    }
+    majReste();
+  });
+
+  // ---------- Volet de modification / pointage ----------
   function ouvrirEdition(o) {
     enEdition = o;
     $('bloc-edition').hidden = false;
-    $('titre-edition').textContent = o.statut === 'prevue' ? 'Pointer une opération prévue' : 'Modifier une opération';
+    $('titre-edition').textContent = o.statut === 'prevue' ? 'Modifier ou pointer une opération prévue' : 'Modifier une opération';
     $('infos-edition').textContent = [
       o.compte,
       o.libelle_bancaire,
-      `imputation ${imputation(o)}`,
       o.montant_estime !== null ? `estimation initiale ${euros(Math.abs(o.montant_estime))}` : null,
       o.montant_total < 0 ? 'dépense' : 'revenu',
     ].filter(Boolean).join(' · ');
     $('montant').value = montantPourSaisie(Math.abs(o.montant_total));
     $('date').value = o.date_banque ?? '';
 
-    $('bloc-rubrique').hidden = o.nb_mois === 0; // sans ligne, pas de rubrique à modifier
+    const enBase = db.lire(
+      `SELECT id, montant, mois_imputation, reserve_id FROM lignes_operation
+       WHERE operation_id = ? ORDER BY mois_imputation, ordre`, [o.id]);
+    lignesOrigine = enBase.filter(l => l.reserve_id === null);
+    partReserve = enBase.filter(l => l.reserve_id !== null).reduce((s, l) => s + l.montant, 0);
+    const avecLignes = enBase.length > 0;
+    $('bloc-rubrique').hidden = !avecLignes; // sans ligne, pas de rubrique à modifier
+    $('bloc-lignes').hidden = !avecLignes;
+    $('aide-reserve').hidden = partReserve === 0;
+    if (partReserve !== 0) {
+      const moisRes = enBase.find(l => l.reserve_id !== null)?.mois_imputation;
+      $('aide-reserve').textContent = `Dont ${euros(Math.abs(partReserve))} pris dans une réserve (${moisFr(moisRes)}) : ` +
+        'cette part ne change pas ici. Les mois ci-dessous répartissent le reste.';
+    }
+    $('aide-remb').hidden = !(o.operation_liee_id === null && o.nb_liees > 0);
+    $('aide-remb').textContent = `Ses ${o.nb_liees} remboursement(s) suivront la nouvelle rubrique, le détail ` +
+      'et la répartition par mois (au prorata).';
+    lignes = lignesOrigine.map(l => ({
+      cle: ++compteur, mois: l.mois_imputation.slice(0, 7), texte: montantPourSaisie(Math.abs(l.montant)),
+    }));
+    if (avecLignes && lignes.length === 0) {
+      lignes = [{ cle: ++compteur, mois: (o.mois_debut ?? `${aujourdhui().slice(0, 7)}-01`).slice(0, 7), texte: '' }];
+    }
+    lignesAuto = true;
+    dessinerLignes();
+
     rubriqueIds = o.rubrique_id ? ancetres(o.rubrique_id) : [];
     majCascade();
     $('detail').value = o.detail ?? '';
-
     dessiner(); // surligne la ligne en cours
     $('titre-edition').scrollIntoView({ behavior: 'smooth', block: 'start' });
     $('montant').focus({ preventScroll: true });
@@ -327,8 +498,8 @@ export function afficherSuivi(conteneur) {
     $('bloc-edition').hidden = true;
     dessiner();
   }
-
   $('annuler').addEventListener('click', fermerEdition);
+  $('fermer').addEventListener('click', fermerEdition);
   $('aujourdhui').addEventListener('click', () => { $('date').value = aujourdhui(); });
 
   $('form').addEventListener('submit', async evenement => {
@@ -340,54 +511,65 @@ export function afficherSuivi(conteneur) {
       return message('Saisis un montant positif : le sens (dépense ou revenu) est conservé.', 'erreur');
     }
     const date = $('date').value || null;
-    const avecRubrique = o.nb_mois > 0;
-    const rubrique = avecRubrique ? rubriqueFeuille() : null;
+    const avecLignes = !$('bloc-lignes').hidden;
+    const rubrique = avecLignes ? rubriqueFeuille() : null;
     const detail = $('detail').value.trim() || null;
-    if (avecRubrique && !rubrique) return message("Choisis la rubrique jusqu'au dernier niveau.", 'erreur');
-
-    const signe = o.montant_total < 0 ? -1 : 1;
+    if (avecLignes && !rubrique) return message("Choisis la rubrique jusqu'au dernier niveau.", 'erreur');
+    const signe = signeOp();
     const nouveau = signe * valeur;
-    const ecart = nouveau - o.montant_total;
 
-    // Règle : les mois passés ne bougent pas, l'écart va sur le mois en cours et les mois à venir
-    let maj = [];
-    let avertissement = '';
-    if (ecart !== 0) {
-      const lignes = db.lire(
-        'SELECT id, montant, mois_imputation FROM lignes_operation WHERE operation_id = ? ORDER BY mois_imputation, ordre',
-        [o.id]);
-      let cibles = lignes;
-      if (lignes.length > 1) {
-        const debutMoisCourant = `${aujourdhui().slice(0, 7)}-01`;
-        cibles = lignes.filter(l => l.mois_imputation >= debutMoisCourant);
-        if (cibles.length === 0) {
-          cibles = lignes.slice(-1);
-          avertissement = " Tous les mois étaient passés : l'écart a été imputé sur le dernier mois.";
-        }
+    // Nouvelle répartition (hors part réserve)
+    const mensuel = [];
+    if (avecLignes) {
+      const cible = valeur - Math.abs(partReserve);
+      if (cible < 0) return message('Le montant est inférieur à la part prise dans la réserve.', 'erreur');
+      let somme = 0;
+      for (const [i, l] of lignes.entries()) {
+        const m = lireMontant(l.texte);
+        if (m === null || m < 0) return message(`Mois ${i + 1} : montant invalide.`, 'erreur');
+        if (m === 0) continue;
+        if (!/^\d{4}-\d{2}$/.test(l.mois)) return message(`Mois ${i + 1} : mois d'imputation manquant.`, 'erreur');
+        somme += m;
+        mensuel.push({ montant: m, mois: `${l.mois}-01` });
       }
-      if (cibles.length > 0) {
-        const parts = repartir(ecart, cibles.map(l => Math.abs(l.montant)));
-        maj = cibles.map((l, k) => ({ id: l.id, montant: l.montant + parts[k] }));
-        if (maj.some(l => l.montant * signe < 0)) {
-          return message('La baisse dépasse le montant des mois à venir (les mois passés ne sont jamais modifiés).', 'erreur');
-        }
+      if (somme !== cible) {
+        return message(`La répartition (${euros(somme)}) ne correspond pas au montant à répartir (${euros(cible)}).`, 'erreur');
       }
     }
+    const repartitionModifiee = avecLignes && (
+      mensuel.length !== lignesOrigine.length ||
+      mensuel.some((l, k) => l.mois !== lignesOrigine[k].mois_imputation || signe * l.montant !== lignesOrigine[k].montant));
 
     try {
       db.executer('BEGIN');
       db.executer('UPDATE operations SET montant_total = ?, date_banque = ?, statut = ? WHERE id = ?',
                   [nouveau, date, date ? 'realisee' : 'prevue', o.id]);
-      for (const l of maj) db.executer('UPDATE lignes_operation SET montant = ? WHERE id = ?', [l.montant, l.id]);
-      if (avecRubrique) {
+      if (avecLignes) {
+        // Lignes mensuelles (hors réserve) recréées ; la part réserve garde son mois et son montant
+        db.executer('DELETE FROM lignes_operation WHERE operation_id = ? AND reserve_id IS NULL', [o.id]);
+        mensuel.forEach((l, k) => db.executer(
+          `INSERT INTO lignes_operation (operation_id, rubrique_id, montant, libelle_detail, mois_imputation, ordre)
+           VALUES (?, ?, ?, ?, ?, ?)`, [o.id, rubrique, signe * l.montant, detail, l.mois, k + 1]));
         db.executer('UPDATE lignes_operation SET rubrique_id = ?, libelle_detail = ? WHERE operation_id = ?',
                     [rubrique, detail, o.id]);
-        // Les remboursements d'une dépense suivent sa rubrique et son détail
+        // Les remboursements d'une dépense suivent sa rubrique, son détail et sa répartition
         if (o.operation_liee_id === null) {
           db.executer(
             `UPDATE lignes_operation SET rubrique_id = ?, libelle_detail = ?
              WHERE operation_id IN (SELECT id FROM operations WHERE operation_liee_id = ?)`,
             [rubrique, detail, o.id]);
+          if (repartitionModifiee && mensuel.length > 0) {
+            const poids = mensuel.map(l => l.montant);
+            for (const r of db.lire('SELECT id, montant_total FROM operations WHERE operation_liee_id = ?', [o.id])) {
+              db.executer('DELETE FROM lignes_operation WHERE operation_id = ? AND reserve_id IS NULL', [r.id]);
+              repartir(r.montant_total, poids).forEach((m, k) => {
+                if (m === 0) return;
+                db.executer(
+                  `INSERT INTO lignes_operation (operation_id, rubrique_id, montant, libelle_detail, mois_imputation, ordre)
+                   VALUES (?, ?, ?, ?, ?, ?)`, [r.id, rubrique, m, detail, mensuel[k].mois, k + 1]);
+              });
+            }
+          }
         }
       }
       db.executer('COMMIT');
@@ -395,10 +577,10 @@ export function afficherSuivi(conteneur) {
       try { db.executer('ROLLBACK'); } catch { /* aucune transaction en cours */ }
       return message(`Modification impossible : ${e.message}`, 'erreur');
     }
-
+    const surMois = mensuel.length > 1 ? `, sur ${mensuel.length} mois` : '';
     await sauvegarder(date
-      ? `Opération de ${euros(nouveau)} pointée au ${dateFr(date)}.${avertissement}`
-      : `Opération mise à jour (${euros(nouveau)}, toujours prévue).${avertissement}`);
+      ? `Opération de ${euros(nouveau)} enregistrée, passée le ${dateFr(date)}${surMois}.`
+      : `Opération mise à jour (${euros(nouveau)}, toujours prévue${surMois}).`);
   });
 
   // ---------- Suppression ----------
@@ -406,7 +588,6 @@ export function afficherSuivi(conteneur) {
     let ids;
     let question;
     const libelle = `${euros(o.montant_total)} (${o.compte}${o.date_banque ? `, ${dateFr(o.date_banque)}` : ''})`;
-
     if (o.contrepartie_id !== null) {
       // Mouvement entre comptes
       if (o.virement_id !== null) {
@@ -434,7 +615,6 @@ export function afficherSuivi(conteneur) {
       question = `Supprimer ce remboursement de ${libelle} ?\n\nLa dépense d'origine est conservée.`;
     }
     if (!confirm(`${question}\n\nCette action est irréversible.`)) return;
-
     const marques = ids.map(() => '?').join(',');
     try {
       db.executer('BEGIN');
