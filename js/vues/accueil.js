@@ -73,7 +73,11 @@ export function afficherAccueil(conteneur) {
                                        gap: 12px; flex-wrap: wrap; }
       .groupes-lignes .entete-groupe h3 { margin: 0; }
       .groupes-lignes .total-groupe { font-size: 1.3em; font-weight: 700; }
-      .groupes-lignes .sous-titre { margin: 12px 0 6px; font-size: 0.9em; font-weight: 600; opacity: 0.75; }
+      .groupes-lignes .sous-titre { margin: 12px 0 6px; font-size: 0.9em; font-weight: 600; display: flex;
+                                    justify-content: space-between; gap: 12px; }
+      .groupes-lignes .sous-titre .libelle { opacity: 0.75; }
+      .groupes-lignes .soldes-compte { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+      .groupes-lignes .hors-reserves { font-size: 0.95em; }
       .groupes-lignes .cartes-ligne { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
       .groupes-lignes .carte .precision { font-size: 0.85em; }
     </style>
@@ -170,9 +174,14 @@ export function afficherAccueil(conteneur) {
     if (g) g.reserves.push({ ...p, surEpargne: c.type !== 'Courant' ? c.nom : null });
   }
   $('vide').hidden = groupes.size > 0 || orphelins.length > 0;
-  function blocCartes(titre, cartes) {
+  const somme = (liste, cle) => liste.reduce((s, x) => s + x[cle], 0);
+  // Sous-titre avec le total des cartes à droite
+  function blocCartes(titre, total, cartes) {
     const frag = document.createDocumentFragment();
-    frag.append(creer('div', 'sous-titre', titre));
+    const sousTitre = creer('div', 'sous-titre');
+    sousTitre.append(creer('span', 'libelle', titre),
+                     creer('span', total < 0 ? 'negatif' : null, `Total : ${euros(total)}`));
+    frag.append(sousTitre);
     const zone = creer('div', 'cartes cartes-ligne');
     zone.append(...cartes);
     frag.append(zone);
@@ -181,16 +190,26 @@ export function afficherAccueil(conteneur) {
   for (const g of groupes.values()) {
     const bloc = creer('div', 'groupe');
     const entete = creer('div', 'entete-groupe');
-    entete.append(
-      creer('h3', null, g.courant.nom),
-      creer('span', g.courant.solde < 0 ? 'total-groupe negatif' : 'total-groupe', euros(g.courant.solde)));
+    // Argent disponible hors réserves = solde du compte courant − réserves placées sur ce compte courant
+    // (les réserves placées sur un compte épargne sont déjà hors du compte courant)
+    const reservesSurCourant = somme(g.reserves.filter(p => !p.surEpargne), 'montant');
+    const horsReserves = g.courant.solde - reservesSurCourant;
+    const soldes = creer('div', 'soldes-compte');
+    soldes.append(creer('span', g.courant.solde < 0 ? 'total-groupe negatif' : 'total-groupe', euros(g.courant.solde)));
+    if (reservesSurCourant !== 0) {
+      const ligne = creer('span', 'hors-reserves');
+      ligne.append(document.createTextNode('Disponible hors réserves : '),
+                   creer('strong', horsReserves < 0 ? 'negatif' : null, euros(horsReserves)));
+      soldes.append(ligne);
+    }
+    entete.append(creer('h3', null, g.courant.nom), soldes);
     bloc.append(entete);
     if (g.reserves.length > 0) {
-      bloc.append(blocCartes('Réserves', g.reserves.map(p =>
+      bloc.append(blocCartes('Réserves', somme(g.reserves, 'montant'), g.reserves.map(p =>
         carte(p.nom, p.montant, p.surEpargne ? `sur ${p.surEpargne}` : null, 'carte-reserve'))));
     }
     if (g.epargnes.length > 0) {
-      bloc.append(blocCartes('Comptes épargne', g.epargnes.map(c => carte(c.nom, c.solde, null, null))));
+      bloc.append(blocCartes('Comptes épargne', somme(g.epargnes, 'solde'), g.epargnes.map(c => carte(c.nom, c.solde, null, null))));
     }
     $('groupes').append(bloc);
   }
@@ -200,7 +219,7 @@ export function afficherAccueil(conteneur) {
     entete.append(creer('h3', null, 'Non rattachés'));
     bloc.append(entete,
       creer('p', 'discret', 'Rattache ces comptes à un compte courant dans « Gérer les comptes ».'),
-      blocCartes('Comptes épargne', orphelins.map(c => carte(c.nom, c.solde, null, null))));
+      blocCartes('Comptes épargne', somme(orphelins, 'solde'), orphelins.map(c => carte(c.nom, c.solde, null, null))));
     $('groupes').append(bloc);
   }
   // ---------- Tuiles ----------
