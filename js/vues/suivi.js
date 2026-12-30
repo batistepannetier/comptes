@@ -1,20 +1,33 @@
 import * as db from '../db.js';
-import { message, euros, lireMontant, montantPourSaisie, dateFr } from '../outils.js';
+import { message, euros, lireMontant, montantPourSaisie, dateFr, normaliser } from '../outils.js';
+import { calculerProvisions, moisCourant, moisTexte } from '../provisions-calcul.js';
 
 const STATUTS = { realisee: 'Réalisée', prevue: 'Prévue' };
 const TYPES = [
-  { valeur: 'hors-comptes', libelle: 'Tout sauf mouvements entre comptes' },
-  { valeur: 'tout',         libelle: 'Tout' },
-  { valeur: 'principale',   libelle: 'Dépenses et revenus' },
-  { valeur: 'organisme',    libelle: 'Remboursements par un organisme ou une personne' },
-  { valeur: 'compte',       libelle: 'Mouvements entre comptes' },
+  { valeur: 'hors-comptes',  libelle: 'Tout sauf mouvements entre comptes' },
+  { valeur: 'tout',          libelle: 'Tout' },
+  { valeur: 'principale',    libelle: 'Dépenses et revenus' },
+  { valeur: 'organisme',     libelle: 'Remboursements par un organisme ou une personne' },
+  { valeur: 'compte',        libelle: 'Mouvements entre comptes' },
+  { valeur: 'provisions',    libelle: 'Provisions (mensuelles et annuelles)' },
+  { valeur: 'prov-mensuelle', libelle: 'Provisions mensuelles' },
+  { valeur: 'prov-annuelle', libelle: 'Provisions annuelles' },
 ];
+// Condition SQL sur les opérations (undefined = aucune opération pour ce type)
 const CONDITIONS_TYPE = {
   'tout': null,
   'hors-comptes': 'o.contrepartie_id IS NULL',
   'principale': 'o.operation_liee_id IS NULL AND o.contrepartie_id IS NULL',
   'organisme': 'o.operation_liee_id IS NOT NULL AND o.contrepartie_id IS NULL',
   'compte': 'o.contrepartie_id IS NOT NULL',
+};
+// Types de provisions affichés selon le filtre « Type »
+const PROVISIONS_TYPE = {
+  'tout': ['mensuelle', 'annuelle'],
+  'hors-comptes': ['mensuelle', 'annuelle'],
+  'provisions': ['mensuelle', 'annuelle'],
+  'prov-mensuelle': ['mensuelle'],
+  'prov-annuelle': ['annuelle'],
 };
 const LIMITE = 300;
 const DEFAUT = { compte: '', mois: '', statut: 'prevue', type: 'hors-comptes', rubrique: '', texte: '' };
@@ -96,6 +109,7 @@ function chargerRubriques() {
 export function afficherSuivi(conteneur) {
   const { racines, parId, chemin, ancetres, descendants } = chargerRubriques();
   const comptes = db.lire('SELECT id, nom FROM comptes ORDER BY actif DESC, ordre_affichage, nom');
+  const nomCompte = id => comptes.find(c => c.id === id)?.nom ?? '?';
   let enEdition = null;
   let rubriqueIds = []; // rubrique choisie dans le volet : [N1, N2, N3]
   let lignes = [];      // répartition éditée (hors part réserve) : { mois: 'AAAA-MM', texte }
@@ -103,6 +117,13 @@ export function afficherSuivi(conteneur) {
   let partReserve = 0;  // montant (signé) pris dans une réserve, non modifiable ici
   let lignesAuto = true; // la répartition suit le montant tant qu'on ne l'a pas modifiée à la main
   let compteur = 0;
+
+  // Provisions calculées, par année (calcul fait une seule fois par affichage)
+  const calculsParAnnee = new Map();
+  const provisionsDe = annee => {
+    if (!calculsParAnnee.has(annee)) calculsParAnnee.set(annee, calculerProvisions(annee, 0));
+    return calculsParAnnee.get(annee);
+  };
 
   conteneur.innerHTML = `
     <p><a href="#/" class="retour">← Retour à l'accueil</a></p>
@@ -165,6 +186,7 @@ export function afficherSuivi(conteneur) {
             <th class="num">Montant</th><th class="num">Estimé</th><th>Statut</th><th class="col-actions">Actions</th>
           </tr></thead>
           <tbody data-ref="liste"></tbody>
+          <tfoot data-ref="total"></tfoot>
         </table>
       </div>
     </section>
@@ -175,6 +197,7 @@ export function afficherSuivi(conteneur) {
       }
       .form-operation .pied-lignes.a-droite { justify-content: flex-end; }
       .form-operation [data-ref="bloc-lignes"] { margin-top: 14px; }
+      tr.ligne-provision td { font-style: italic; background: color-mix(in srgb, var(--accent) 5%, transparent); }
     </style>`;
 
   const $ = ref => conteneur.querySelector(`[data-ref="${ref}"]`);
@@ -223,7 +246,9 @@ export function afficherSuivi(conteneur) {
   }
   const texteDetail = o => [o.libelle_bancaire, o.detail].filter(Boolean).join(' — ') || '—';
 
-  function dessiner() {
+  // Opérations correspondant aux filtres (null si le type choisi ne concerne que les provisions)
+  function lireOperations() {
+    if (!(filtres.type in CONDITIONS_TYPE)) return { ops: [], tronque: false };
     const where = [];
     const params = [];
     const surLignes = condition => `EXISTS (SELECT 1 FROM lignes_operation x WHERE x.operation_id = o.id AND ${condition})`;
@@ -258,13 +283,76 @@ export function afficherSuivi(conteneur) {
       LIMIT ${LIMITE + 1}`, params);
     const tronque = ops.length > LIMITE;
     if (tronque) ops.pop();
-    const total = ops.reduce((s, o) => s + o.montant_total, 0);
-    $('resume').textContent = ops.length === 0
-      ? 'Aucune opération ne correspond aux filtres.'
-      : `${ops.length} opération(s), total ${euros(total)}` +
-        (tronque ? ` (seules les ${LIMITE} premières sont affichées : affine les filtres)` : '') + '.';
+    return { ops, tronque };
+  }
 
-    $('liste').replaceChildren(...ops.map(o => {
+  // Provisions du mois filtré (mois en cours si aucun mois n'est choisi), en lecture seule.
+  // Montant affiché = effet sur le mois, signé comme une opération : −X mis de côté, +X compensation.
+  function lireProvisions() {
+    const types = PROVISIONS_TYPE[filtres.type];
+    if (!types || filtres.statut === 'realisee') return { mois: null, provisions: [] };
+    const now = moisCourant();
+    const mois = filtres.mois || moisTexte(now.annee, now.mois);
+    const m = Number(mois.slice(5, 7)) - 1;
+    const rubriques = filtres.rubrique ? new Set(descendants(Number(filtres.rubrique))) : null;
+    const mots = normaliser(filtres.texte.trim()).split(/\s+/).filter(Boolean);
+    const provisions = provisionsDe(Number(mois.slice(0, 4)))
+      .filter(p => types.includes(p.type) && p.couvert[m])
+      .filter(p => !filtres.compte || p.compte_id === Number(filtres.compte))
+      .filter(p => !rubriques || rubriques.has(p.rubrique_id))
+      .filter(p => {
+        if (mots.length === 0) return true;
+        const texte = normaliser(`provision ${p.type} ${chemin(p.rubrique_id)} ${nomCompte(p.compte_id)}`);
+        return mots.every(x => texte.includes(x));
+      })
+      .map(p => ({ ...p, montantMois: -p.effet[m] }))
+      .sort((a, b) => a.type.localeCompare(b.type)
+        || nomCompte(a.compte_id).localeCompare(nomCompte(b.compte_id), 'fr')
+        || chemin(a.rubrique_id).localeCompare(chemin(b.rubrique_id), 'fr', { sensitivity: 'base' }));
+    return { mois, provisions };
+  }
+
+  function ligneProvision(p, mois) {
+    const tr = document.createElement('tr');
+    tr.className = 'ligne-provision';
+    const libelle = p.type === 'annuelle'
+      ? `Provision annuelle (${euros(p.montant)} / an)`
+      : `Provision mensuelle (${euros(p.montant)} / mois)`;
+    const tdMontant = creer('td', p.montantMois < 0 ? 'num negatif' : 'num', euros(p.montantMois));
+    if (p.montantMois > 0) tdMontant.title = 'Compensation : une dépense du mois est couverte par la provision';
+    const lien = creer('a', 'discret', 'Voir les provisions');
+    lien.href = '#/provisions';
+    const tdActions = creer('td', 'col-actions');
+    tdActions.append(lien);
+    tr.append(
+      creer('td', null, '—'),
+      creer('td', null, nomCompte(p.compte_id)),
+      creer('td', null, chemin(p.rubrique_id)),
+      creer('td', null, libelle),
+      creer('td', null, moisFr(`${mois}-01`)),
+      tdMontant,
+      creer('td', 'num discret', ''),
+      creer('td', null, 'Provision'),
+      tdActions);
+    return tr;
+  }
+
+  function dessiner() {
+    const { ops, tronque } = lireOperations();
+    const { mois, provisions } = lireProvisions();
+    const totalOps = ops.reduce((s, o) => s + o.montant_total, 0);
+    const totalProv = provisions.reduce((s, p) => s + p.montantMois, 0);
+
+    const morceaux = [];
+    if (ops.length > 0) morceaux.push(`${ops.length} opération(s)`);
+    if (provisions.length > 0) morceaux.push(`${provisions.length} provision(s) sur ${moisFr(`${mois}-01`)}`);
+    $('resume').textContent = morceaux.length === 0
+      ? 'Aucune opération ne correspond aux filtres.'
+      : `${morceaux.join(' et ')}.` +
+        (tronque ? ` Seules les ${LIMITE} premières opérations sont affichées : affine les filtres.` : '') +
+        (provisions.length > 0 && !filtres.mois ? ' Les provisions sont celles du mois en cours : choisis un mois pour en voir un autre.' : '');
+
+    const lignesOps = ops.map(o => {
       const tr = document.createElement('tr');
       if (o.id === enEdition?.id) tr.className = 'selection';
       tr.append(
@@ -293,7 +381,24 @@ export function afficherSuivi(conteneur) {
       tdActions.append(actions);
       tr.append(tdActions);
       return tr;
-    }));
+    });
+    $('liste').replaceChildren(...lignesOps, ...provisions.map(p => ligneProvision(p, mois)));
+
+    // Totaux de ce qui est affiché
+    const pied = [];
+    const ligneTotal = (libelle, montant, fort) => {
+      const tr = document.createElement('tr');
+      tr.className = fort ? 'ligne-total' : 'sous-ligne';
+      const td = creer('td', null, libelle);
+      td.colSpan = 5;
+      tr.append(td, creer('td', montant < 0 ? 'num negatif' : 'num', euros(montant)), creer('td'), creer('td'), creer('td'));
+      return tr;
+    };
+    if (ops.length > 0 && provisions.length > 0) {
+      pied.push(ligneTotal('Opérations', totalOps, false), ligneTotal('Provisions', totalProv, false));
+    }
+    if (ops.length > 0 || provisions.length > 0) pied.push(ligneTotal('Total', totalOps + totalProv, true));
+    $('total').replaceChildren(...pied);
   }
 
   // ---------- Rubriques en cascade (volet) ----------
@@ -348,8 +453,8 @@ export function afficherSuivi(conteneur) {
     if (ecart !== 0) {
       let indices = origine.map((_, k) => k);
       if (origine.length > 1) {
-        const moisCourant = aujourdhui().slice(0, 7);
-        const futurs = indices.filter(k => origine[k].mois >= moisCourant);
+        const moisEnCours = aujourdhui().slice(0, 7);
+        const futurs = indices.filter(k => origine[k].mois >= moisEnCours);
         indices = futurs.length > 0 ? futurs : [origine.length - 1];
       }
       const parts = repartir(ecart, indices.map(k => origine[k].montant));

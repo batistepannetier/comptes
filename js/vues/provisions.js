@@ -10,11 +10,11 @@ const libelleType = v => TYPES_PROVISION.find(t => t.valeur === v)?.libelle ?? v
 const suffixe = p => (p.type === 'annuelle' ? ' / an' : ' / mois');
 const anneeDe = texte => (texte ? Number(texte.slice(0, 4)) : null);
 const somme = t => t.reduce((s, x) => s + x, 0);
-const DELAI_SAISIE = 600; // ms d'attente avant de recalculer quand on change la période
+const DELAI_SAISIE = 600; // ms d'attente avant de recalculer quand on change le mois
 
-// Période analysée et compte affiché, conservés quand on quitte l'écran
+// Mois analysé et compte affiché, conservés quand on quitte l'écran
 // compte : compte courant affiché ('' = tous) ; focus : champ à remettre au premier plan ; defilement : position
-const etat = { mode: 'mois', mois: '', annee: null, compte: '', focus: null, defilement: null };
+const etat = { mois: '', compte: '', focus: null, defilement: null };
 
 function creer(balise, classe, texte) {
   const e = document.createElement(balise);
@@ -51,10 +51,9 @@ export function afficherProvisions(conteneur) {
   const now = moisCourant();
   const moisActuel = moisTexte(now.annee, now.mois);
   if (!/^\d{4}-\d{2}$/.test(etat.mois)) etat.mois = moisActuel;
-  if (!Number.isInteger(etat.annee)) etat.annee = now.annee;
-  const parAnnee = etat.mode === 'annee';
-  const annee = parAnnee ? etat.annee : Number(etat.mois.slice(0, 4));
-  const moisIdx = parAnnee ? (annee === now.annee ? now.mois : 0) : Number(etat.mois.slice(5, 7)) - 1;
+  const annee = Number(etat.mois.slice(0, 4));
+  const moisIdx = Number(etat.mois.slice(5, 7)) - 1;
+  const libelleMois = `${MOIS[moisIdx].toLowerCase()} ${annee}`;
 
   // ---------- Rubriques ----------
   const toutes = db.lire('SELECT id, nom, parent_id, actif FROM rubriques');
@@ -106,6 +105,17 @@ export function afficherProvisions(conteneur) {
   let enEdition = null;     // provision en cours de modification
   let rubriqueIds = [];     // [N1, N2, N3]
   let cibleNouveau = null;  // provision dont on change le montant pour le futur
+
+  const tableau = (titre, ref) => `
+      <h3>${titre}</h3>
+      <p class="message" data-ref="vide-${ref}" hidden></p>
+      <div class="defilement">
+        <table>
+          <thead><tr data-ref="entetes-${ref}"></tr></thead>
+          <tbody data-ref="liste-${ref}"></tbody>
+          <tfoot data-ref="total-${ref}"></tfoot>
+        </table>
+      </div>`;
 
   conteneur.innerHTML = `
     <p><a href="#/" class="retour">← Retour à l'accueil</a></p>
@@ -164,29 +174,13 @@ export function afficherProvisions(conteneur) {
         </div>
       </div>
       <div class="actions-ligne" style="flex-wrap: wrap; gap: 16px; margin-bottom: 10px;">
-        <label class="ligne-label">Compte
-          <select data-ref="filtre-compte"></select>
-        </label>
-        <label class="ligne-label">Analyser
-          <select data-ref="mode">
-            <option value="mois">un mois</option>
-            <option value="annee">une année</option>
-          </select>
-        </label>
-        <label class="ligne-label" data-ref="bloc-mois">Mois <input data-ref="mois" type="month"></label>
-        <label class="ligne-label" data-ref="bloc-annee">Année
-          <input data-ref="annee" type="number" min="2000" max="2100" style="width: 7em;">
-        </label>
+        <label class="ligne-label">Compte <select data-ref="filtre-compte"></select></label>
+        <label class="ligne-label">Mois <input data-ref="mois" type="month"></label>
       </div>
       <p class="discret aide" data-ref="aide-analyse"></p>
       <p class="message" data-ref="vide" hidden></p>
-      <div class="defilement">
-        <table>
-          <thead><tr data-ref="entetes"></tr></thead>
-          <tbody data-ref="liste"></tbody>
-          <tfoot data-ref="total"></tfoot>
-        </table>
-      </div>
+      ${tableau('Provisions mensuelles', 'mensuelle')}
+      ${tableau('Provisions annuelles', 'annuelle')}
     </section>
     <section data-ref="bloc-detail" hidden>
       <div class="entete-section">
@@ -415,17 +409,13 @@ export function afficherProvisions(conteneur) {
     await sauvegarder(`« ${chemin(p.rubrique_id)} » : ${euros(montant)}${suffixe(p)} à partir de ${libelleDate(p, debut)}.`);
   });
 
-  // ---------- Compte affiché et période analysée ----------
+  // ---------- Compte affiché et mois analysé ----------
   // Le champ mois envoie un « change » à chaque chiffre tapé ou à chaque flèche : on attend que la saisie
   // soit stable avant de recalculer, puis on remet le curseur dans le champ et la page à sa position.
   $('filtre-compte').append(option('', 'Tous les comptes'),
     ...courants.map(c => option(String(c.id), c.actif ? c.nom : `${c.nom} (inactif)`)));
   $('filtre-compte').value = etat.compte;
-  $('mode').value = etat.mode;
   $('mois').value = etat.mois;
-  $('annee').value = String(etat.annee);
-  $('bloc-mois').hidden = parAnnee;
-  $('bloc-annee').hidden = !parAnnee;
 
   function recalculer(champ) {
     etat.focus = champ;
@@ -436,128 +426,94 @@ export function afficherProvisions(conteneur) {
   const plusTard = action => { clearTimeout(minuteur); minuteur = setTimeout(action, DELAI_SAISIE); };
 
   $('filtre-compte').addEventListener('change', () => { etat.compte = $('filtre-compte').value; recalculer('filtre-compte'); });
-  $('mode').addEventListener('change', () => { etat.mode = $('mode').value; recalculer(null); });
   $('mois').addEventListener('change', () => plusTard(() => {
     const v = $('mois').value;
     if (!/^\d{4}-\d{2}$/.test(v) || v === etat.mois) return;
     etat.mois = v;
     recalculer('mois');
   }));
-  $('annee').addEventListener('change', () => plusTard(() => {
-    const a = Number($('annee').value);
-    if (!Number.isInteger(a) || a < 2000 || a > 2100) return message('Année invalide (2000 à 2100).', 'erreur');
-    if (a === etat.annee) return;
-    etat.annee = a;
-    recalculer('annee');
-  }));
 
-  $('aide-analyse').textContent = parAnnee
-    ? `Restant ${annee} : pour une annuelle, provision − dépensé tant que l'année n'est pas terminée ; pour une ` +
-      'mensuelle, le mois en cours et les mois à venir. Une période terminée est close (restant à 0). ' +
-      'Dépassement : dépenses au-delà de la provision (hors dépassement remonté à une provision parente).'
-    : "Effet sur le mois : l'argent mis de côté ce mois-ci. Mensuelle : ce qu'il reste à dépenser (0 pour un mois " +
-      'terminé). Annuelle : 1/12 du montant chaque mois ; le mois d\'une dépense, la provision la compense ' +
-      '(montant en vert, « + »). Le dépassement d\'une sous-rubrique remonte sur la provision de sa rubrique parente.';
-
-  // ---------- Liste ----------
-  const entetes = parAnnee
-    ? [['Compte'], ['Rubrique'], ['Type'], ['Montant', 'num'], ['Période'],
-       [`Provision ${annee}`, 'num'], [`Dépensé ${annee}`, 'num'], [`Restant ${annee}`, 'num'],
-       ['Dépassement', 'num'], ['Statut'], ['Actions', 'col-actions']]
-    : [['Compte'], ['Rubrique'], ['Type'], ['Montant', 'num'], ['Période'],
-       [`Provision ${MOIS[moisIdx].toLowerCase()} ${annee}`, 'num'], ['Dépensé (mois)', 'num'],
-       ['Effet sur le mois', 'num'], [`Dépensé / prévu ${annee}`, 'num'],
-       ['Statut'], ['Actions', 'col-actions']];
-  $('entetes').replaceChildren(...entetes.map(([texte, classe]) => creer('th', classe, texte)));
+  $('aide-analyse').textContent =
+    "Effet sur le mois : l'argent mis de côté ce mois-ci. Mensuelle : ce qu'il reste à dépenser sur le mois " +
+    '(0 pour un mois terminé). Annuelle : 1/12 du montant chaque mois ; le mois d\'une dépense, la provision la ' +
+    'compense (montant en vert, « + »). Le dépassement d\'une sous-rubrique remonte sur la provision de sa rubrique parente.';
   $('vide').hidden = affichees.length > 0;
   $('vide').textContent = provisions.length === 0
     ? "Aucune provision pour l'instant."
     : 'Aucune provision pour ce compte.';
 
-  const totaux = parAnnee ? [0, 0, 0, 0] : [0, 0, 0];
-  const totauxAn = { depense: 0, prevu: 0 };
-  let nbCalculees = 0;
+  // ---------- Tableaux : mensuelles puis annuelles ----------
+  function remplirTableau(type) {
+    const mensuelle = type === 'mensuelle';
+    const liste = affichees.filter(p => p.type === type);
+    const entetes = [['Compte'], ['Rubrique'], ['Montant', 'num'], ['Période'],
+      [mensuelle ? `Dépensé (${libelleMois})` : `Dépensé (${annee})`, 'num'],
+      [mensuelle ? `Provision (${libelleMois})` : `Provision (${annee})`, 'num'],
+      [`Effet sur ${libelleMois}`, 'num'], ['Statut'], ['Actions', 'col-actions']];
+    $(`entetes-${type}`).replaceChildren(...entetes.map(([texte, classe]) => creer('th', classe, texte)));
+    $(`vide-${type}`).hidden = liste.length > 0 || affichees.length === 0;
+    $(`vide-${type}`).textContent = mensuelle ? 'Aucune provision mensuelle.' : 'Aucune provision annuelle.';
 
-  for (const p of affichees) {
-    const calcul = calculs.get(p.id); // absent si inactive ou hors période pour l'année analysée
-    const c = calcul && (parAnnee || calcul.couvert[moisIdx]) ? calcul : null;
-    const tr = document.createElement('tr');
-    if (!p.actif || statut(p) === 'Terminée') tr.className = 'inactif';
-    const tdRubrique = creer('td', null, nomRubrique(p.rubrique_id));
-    tdRubrique.title = chemin(p.rubrique_id); // chemin complet au survol
-    tr.append(
-      creer('td', null, nomCompte(p.compte_id)),
-      tdRubrique,
-      creer('td', null, libelleType(p.type)),
-      creer('td', 'num', `${euros(p.montant)}${suffixe(p)}`),
-      creer('td', null, periodeTexte(p)));
-    if (c) {
-      nbCalculees++;
-      if (parAnnee) {
-        const v = [c.prevuAn, c.depenseAn, c.restantAnnee, c.depassementAn];
-        v.forEach((x, k) => { totaux[k] += x; });
-        const tdDepense = creer('td', v[1] > v[0] ? 'num negatif' : 'num', euros(v[1]));
-        if (c.remonteAn > 0) tdDepense.title = `Dont ${euros(c.remonteAn)} de dépassement remonté à la provision parente (non compté ici)`;
-        tr.append(
-          creer('td', 'num', euros(v[0])),
-          tdDepense,
-          creer('td', v[2] === 0 ? 'num discret' : 'num fort', euros(v[2])),
-          creer('td', v[3] > 0 ? 'num negatif' : 'num discret', euros(v[3])));
-      } else {
-        const prevu = c.prevu[moisIdx];
-        const depense = c.depenses[moisIdx];
+    const totaux = { depense: 0, prevu: 0, effet: 0 };
+    let nbCalculees = 0;
+    for (const p of liste) {
+      const calcul = calculs.get(p.id); // absent si inactive ou hors période pour l'année analysée
+      const c = calcul && calcul.couvert[moisIdx] ? calcul : (calcul && !mensuelle ? calcul : null);
+      const tr = document.createElement('tr');
+      if (!p.actif || statut(p) === 'Terminée') tr.className = 'inactif';
+      const tdRubrique = creer('td', null, nomRubrique(p.rubrique_id));
+      tdRubrique.title = chemin(p.rubrique_id); // chemin complet au survol
+      tr.append(
+        creer('td', null, nomCompte(p.compte_id)),
+        tdRubrique,
+        creer('td', 'num', `${euros(p.montant)}${suffixe(p)}`),
+        creer('td', null, periodeTexte(p)));
+      if (c) {
+        nbCalculees++;
+        const depense = mensuelle ? c.depenses[moisIdx] : c.depenseAn;
+        const prevu = mensuelle ? c.prevu[moisIdx] : c.prevuAn;
         const effet = c.effet[moisIdx];
-        totaux[0] += prevu;
-        totaux[1] += depense;
-        totaux[2] += effet;
-        totauxAn.depense += c.depenseAn;
-        totauxAn.prevu += c.prevuAn;
-        const tdDepense = creer('td', depense - c.remonte[moisIdx] > c.charge[moisIdx] ? 'num negatif' : 'num', euros(depense));
-        if (c.remonte[moisIdx] > 0) tdDepense.title = `Dont ${euros(c.remonte[moisIdx])} remontés à la provision parente`;
-        tr.append(
-          creer('td', 'num', euros(prevu)),
-          tdDepense,
-          celluleEffet(effet),
-          creer('td', c.depenseAn > c.prevuAn ? 'num negatif' : 'num',
-                `${euros(c.depenseAn)} / ${euros(c.prevuAn)}`));
+        totaux.depense += depense;
+        totaux.prevu += prevu;
+        totaux.effet += effet;
+        const remonte = mensuelle ? c.remonte[moisIdx] : c.remonteAn;
+        const garde = mensuelle ? c.garde[moisIdx] : c.depenseAn;
+        const tdDepense = creer('td', garde > (mensuelle ? c.charge[moisIdx] : c.prevuAn) ? 'num negatif' : 'num',
+                                euros(depense));
+        if (remonte > 0) tdDepense.title = `Dont ${euros(remonte)} remontés à la provision parente`;
+        tr.append(tdDepense, creer('td', 'num', euros(prevu)), celluleEffet(effet));
+      } else {
+        for (let k = 0; k < 3; k++) tr.append(creer('td', 'num discret', '—'));
       }
-    } else {
-      for (let k = 0; k < 4; k++) tr.append(creer('td', 'num discret', '—'));
+      tr.append(creer('td', null, statut(p)));
+      const tdActions = creer('td', 'col-actions');
+      const actions = creer('div', 'actions-ligne');
+      const btnDetail = bouton('Détail', 'petit secondaire', () => afficherDetail(p));
+      btnDetail.disabled = !calcul;
+      const btnNouveau = bouton('Nouveau montant', 'petit secondaire', () => ouvrirNouveau(p));
+      btnNouveau.disabled = !p.actif;
+      actions.append(
+        btnDetail,
+        btnNouveau,
+        bouton('Modifier', 'petit secondaire', () => modeModification(p)),
+        bouton(p.actif ? 'Désactiver' : 'Réactiver', 'petit secondaire', () => basculerActif(p)),
+        bouton('Supprimer', 'petit danger', () => supprimer(p)));
+      tdActions.append(actions);
+      tr.append(tdActions);
+      $(`liste-${type}`).append(tr);
     }
-    tr.append(creer('td', null, statut(p)));
-    const tdActions = creer('td', 'col-actions');
-    const actions = creer('div', 'actions-ligne');
-    const btnDetail = bouton('Détail', 'petit secondaire', () => afficherDetail(p));
-    btnDetail.disabled = !calcul;
-    const btnNouveau = bouton('Nouveau montant', 'petit secondaire', () => ouvrirNouveau(p));
-    btnNouveau.disabled = !p.actif;
-    actions.append(
-      btnDetail,
-      btnNouveau,
-      bouton('Modifier', 'petit secondaire', () => modeModification(p)),
-      bouton(p.actif ? 'Désactiver' : 'Réactiver', 'petit secondaire', () => basculerActif(p)),
-      bouton('Supprimer', 'petit danger', () => supprimer(p)));
-    tdActions.append(actions);
-    tr.append(tdActions);
-    $('liste').append(tr);
-  }
-
-  // Ligne de total (provisions calculées sur la période)
-  if (nbCalculees > 0) {
-    const tr = document.createElement('tr');
-    tr.className = 'ligne-total';
-    const libelle = creer('td', null, 'Total');
-    libelle.colSpan = 5;
-    tr.append(libelle);
-    if (parAnnee) {
-      tr.append(...totaux.map(x => creer('td', 'num', euros(x))));
-    } else {
-      tr.append(creer('td', 'num', euros(totaux[0])), creer('td', 'num', euros(totaux[1])), celluleEffet(totaux[2]),
-                creer('td', 'num', `${euros(totauxAn.depense)} / ${euros(totauxAn.prevu)}`));
+    if (nbCalculees > 0) {
+      const tr = document.createElement('tr');
+      tr.className = 'ligne-total';
+      const libelle = creer('td', null, 'Total');
+      libelle.colSpan = 4;
+      tr.append(libelle, creer('td', 'num', euros(totaux.depense)), creer('td', 'num', euros(totaux.prevu)),
+                celluleEffet(totaux.effet), creer('td'), creer('td'));
+      $(`total-${type}`).append(tr);
     }
-    tr.append(creer('td'), creer('td'));
-    $('total').append(tr);
   }
+  remplirTableau('mensuelle');
+  remplirTableau('annuelle');
 
   // ---------- Export Excel (mêmes colonnes que l'import) ----------
   function exporter() {
@@ -614,10 +570,9 @@ export function afficherProvisions(conteneur) {
       .sort((a, b) => a.mois_debut.localeCompare(b.mois_debut));
     $('historique').replaceChildren(...historique.map(q => creer('li', q.id === p.id ? 'fort' : null,
       `${periodeTexte(q)} : ${euros(q.montant)}${suffixe(q)} (${libelleType(q.type)}, ${statut(q).toLowerCase()})`)));
-    const surligne = !parAnnee || annee === now.annee;
     const lignes = MOIS.map((nom, m) => {
       const tr = document.createElement('tr');
-      if (surligne && m === moisIdx) tr.className = 'selection';
+      if (m === moisIdx) tr.className = 'selection';
       if (!c.couvert[m]) {
         tr.append(creer('td', 'discret', nom), ...Array.from({ length: 5 }, () => creer('td', 'num discret', '—')));
         return tr;
@@ -664,7 +619,7 @@ export function afficherProvisions(conteneur) {
 
   modeAjout();
 
-  // Après un changement de période ou de compte : même position dans la page, curseur dans le champ modifié
+  // Après un changement de mois ou de compte : même position dans la page, curseur dans le champ modifié
   if (etat.defilement !== null) {
     window.scrollTo(0, etat.defilement);
     etat.defilement = null;
