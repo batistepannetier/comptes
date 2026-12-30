@@ -3,6 +3,10 @@ import { message, euros, lireMontant, montantPourSaisie } from '../outils.js';
 
 const TYPE_EXTERNE = 'Externe';
 const ORGANISMES = ['Sécurité sociale', 'Mutuelle', 'Employeur (note de frais)'];
+// Même format que l'import Excel (import-rapides.js) : le fichier exporté peut être réimporté
+const NB_REMB_EXCEL = 3;
+const COLONNES_EXCEL = ['Compte', 'Niveau 1', 'Niveau 2', 'Niveau 3', 'Détail', 'Montant',
+  ...Array.from({ length: NB_REMB_EXCEL }, (_, k) => [`Remboursé par ${k + 1}`, `Montant ${k + 1}`]).flat()];
 
 function creer(balise, classe, texte) {
   const e = document.createElement(balise);
@@ -10,17 +14,20 @@ function creer(balise, classe, texte) {
   if (texte !== undefined) e.textContent = texte;
   return e;
 }
+
 function option(valeur, texte) {
   const o = document.createElement('option');
   o.value = valeur;
   o.textContent = texte;
   return o;
 }
+
 function champ(libelle, element) {
   const label = creer('label');
   label.append(document.createTextNode(libelle), element);
   return label;
 }
+
 function bouton(texte, classes, action) {
   const b = creer('button', classes, texte);
   b.type = 'button';
@@ -36,21 +43,22 @@ function chargerRubriques() {
   const tri = (a, b) => a.nom.localeCompare(b.nom, 'fr', { sensitivity: 'base' });
   for (const r of parId.values()) r.enfants.sort(tri);
   const racines = [...parId.values()].filter(r => r.parent_id === null).sort(tri);
-  const chemin = id => {
-    const noms = [];
-    for (let r = parId.get(id); r; r = parId.get(r.parent_id)) noms.unshift(r.nom);
-    return noms.join(' › ');
+  const noms = id => {
+    const n = [];
+    for (let r = parId.get(id); r; r = parId.get(r.parent_id)) n.unshift(r.nom);
+    return n;
   };
+  const chemin = id => noms(id).join(' › ');
   const ancetres = id => {
     const ids = [];
     for (let r = parId.get(id); r; r = parId.get(r.parent_id)) ids.unshift(r.id);
     return ids;
   };
-  return { racines, parId, chemin, ancetres };
+  return { racines, parId, noms, chemin, ancetres };
 }
 
 export function afficherRapides(conteneur) {
-  const { racines, parId, chemin, ancetres } = chargerRubriques();
+  const { racines, parId, noms, chemin, ancetres } = chargerRubriques();
   const comptes = db.lire(
     'SELECT id, nom, type, actif FROM comptes ORDER BY type = ?, ordre_affichage, nom', [TYPE_EXTERNE]);
   const compteParId = new Map(comptes.map(c => [c.id, c]));
@@ -74,7 +82,6 @@ export function afficherRapides(conteneur) {
             <input data-ref="montant" type="text" inputmode="decimal" placeholder="Vide = à saisir">
           </label>
         </div>
-
         <h3>Rubrique</h3>
         <div class="grille">
           <label>Niveau 1 <select data-ref="n1"></select></label>
@@ -84,7 +91,6 @@ export function afficherRapides(conteneur) {
             <input data-ref="detail" type="text" maxlength="200" placeholder="Courses Biocoop">
           </label>
         </div>
-
         <h3>Remboursements</h3>
         <p class="discret aide">
           Montant vide = le reste de la dépense (un seul remboursement peut avoir un montant vide).
@@ -94,7 +100,6 @@ export function afficherRapides(conteneur) {
           <button type="button" class="petit secondaire" data-ref="ajout-remb">+ Ajouter un remboursement</button>
         </div>
         <datalist id="liste-organismes-rapides"></datalist>
-
         <div class="boutons-form">
           <button type="submit" data-ref="valider">Ajouter</button>
           <button type="button" class="secondaire" data-ref="annuler" hidden>Annuler</button>
@@ -104,7 +109,10 @@ export function afficherRapides(conteneur) {
     <section>
       <div class="entete-section">
         <h2>Dépenses rapides</h2>
-        <a href="#/rapides/import" class="bouton-lien">📥 Importer depuis Excel</a>
+        <div class="actions-ligne">
+          <a href="#/rapides/import" class="bouton-lien">📥 Importer depuis Excel</a>
+          <button type="button" class="bouton-lien" data-ref="exporter">📤 Exporter en Excel</button>
+        </div>
       </div>
       <p class="message" data-ref="vide" hidden>Aucune dépense rapide pour l'instant.</p>
       <div class="defilement">
@@ -117,6 +125,7 @@ export function afficherRapides(conteneur) {
         </table>
       </div>
     </section>`;
+
   const $ = ref => conteneur.querySelector(`[data-ref="${ref}"]`);
 
   $('compte').append(option('', '— Choisir un compte —'), ...actifs.map(c => option(String(c.id), libelleCompte(c))));
@@ -169,10 +178,41 @@ export function afficherRapides(conteneur) {
     $('liste').append(tr);
   }
 
+  // ---------- Export Excel (même format que l'import) ----------
+  $('exporter').addEventListener('click', () => {
+    const XLSX = window.XLSX;
+    if (!XLSX) return message("La bibliothèque Excel n'est pas chargée.", 'erreur');
+    if (rapides.length === 0) return message('Aucune dépense rapide à exporter.', 'erreur');
+    const enEuros = m => (m === null || m === undefined ? '' : m / 100);
+    const donnees = [COLONNES_EXCEL];
+    for (const r of rapides) {
+      const n = noms(r.rubrique_id);
+      const ligne = [nomCompte(r.compte_id), n[0] ?? '', n[1] ?? '', n[2] ?? '', r.detail ?? '', enEuros(r.montant)];
+      for (let k = 0; k < NB_REMB_EXCEL; k++) {
+        const x = r.rembs[k];
+        if (!x) { ligne.push('', ''); continue; }
+        ligne.push(x.type === 'organisme' ? (x.organisme ?? '') : nomCompte(x.compte_id), enEuros(x.montant));
+      }
+      donnees.push(ligne);
+    }
+    const feuille = XLSX.utils.aoa_to_sheet(donnees);
+    feuille['!cols'] = [{ wch: 20 }, { wch: 22 }, { wch: 22 }, { wch: 22 }, { wch: 30 }, { wch: 10 },
+      ...Array.from({ length: NB_REMB_EXCEL }, () => [{ wch: 22 }, { wch: 10 }]).flat()];
+    const classeur = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(classeur, feuille, 'Dépenses rapides');
+    XLSX.writeFile(classeur, `depenses-rapides-${new Date().toLocaleDateString('sv-SE')}.xlsx`);
+    const tronquees = rapides.filter(r => r.rembs.length > NB_REMB_EXCEL).length;
+    if (tronquees > 0) {
+      message(`${tronquees} dépense(s) rapide(s) ont plus de ${NB_REMB_EXCEL} remboursements : ` +
+              `seuls les ${NB_REMB_EXCEL} premiers sont exportés.`, 'erreur');
+    } else {
+      message(`${rapides.length} dépense(s) rapide(s) exportée(s).`, 'succes');
+    }
+  });
+
   // ---------- Rubriques en cascade ----------
   const selectsRubrique = [$('n1'), $('n2'), $('n3')];
   const visibles = liste => liste.filter(r => r.actif || rubriqueIds.includes(r.id));
-
   function majCascade() {
     let liste = visibles(racines);
     selectsRubrique.forEach((s, k) => {
@@ -196,7 +236,6 @@ export function afficherRapides(conteneur) {
     if (s.value) rubriqueIds.push(Number(s.value));
     majCascade();
   }));
-
   function rubriqueFeuille() {
     const r = parId.get(rubriqueIds[rubriqueIds.length - 1]);
     return r && !r.enfants.some(e => e.actif) ? r.id : null;
@@ -205,12 +244,10 @@ export function afficherRapides(conteneur) {
   // ---------- Remboursements ----------
   function blocRemb(r, i) {
     const bloc = creer('div', 'ligne ligne-remb');
-
     const type = document.createElement('select');
     type.append(option('organisme', 'Organisme / employeur'), option('compte', 'Un autre compte'));
     type.value = r.type;
     type.addEventListener('change', () => { r.type = type.value; dessinerRembs(); });
-
     let source;
     if (r.type === 'organisme') {
       source = document.createElement('input');
@@ -228,14 +265,12 @@ export function afficherRapides(conteneur) {
       source.value = r.compteId;
       source.addEventListener('change', () => { r.compteId = source.value; });
     }
-
     const montant = document.createElement('input');
     montant.type = 'text';
     montant.inputMode = 'decimal';
     montant.placeholder = 'Vide = le reste';
     montant.value = r.texte;
     montant.addEventListener('input', () => { r.texte = montant.value; });
-
     bloc.append(
       champ('Remboursé par', type),
       champ(r.type === 'organisme' ? 'Organisme' : 'Compte', source),
@@ -243,11 +278,9 @@ export function afficherRapides(conteneur) {
       bouton('Retirer', 'petit danger', () => { rembs.splice(i, 1); dessinerRembs(); }));
     return bloc;
   }
-
   function dessinerRembs() {
     $('rembs').replaceChildren(...rembs.map((r, i) => blocRemb(r, i)));
   }
-
   $('ajout-remb').addEventListener('click', () => {
     const externe = estExterne(Number($('compte').value));
     rembs.push({ type: externe ? 'compte' : 'organisme', source: '', compteId: '', texte: '' });
@@ -287,7 +320,6 @@ export function afficherRapides(conteneur) {
     $('annuler').hidden = false;
     $('titre-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
-
   $('annuler').addEventListener('click', modeAjout);
 
   async function basculerActif(r) {
