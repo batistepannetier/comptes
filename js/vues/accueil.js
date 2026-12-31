@@ -10,6 +10,7 @@ const FONCTIONS_PRINCIPALES = [
   { titre: 'Importer un relevé bancaire',   lien: '#/import-banque' },
   { titre: 'Suivi des opérations',          lien: '#/suivi' },
   { titre: 'Remboursements entre comptes',  lien: '#/virements' },
+  { titre: 'Reporter les mois passés',      lien: '#/report' },
 ];
 // Autres fonctions : zone en bas de la page
 const AUTRES_FONCTIONS = [
