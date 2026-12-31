@@ -11,6 +11,7 @@ const TYPES = [
   { valeur: 'principale',     libelle: 'Dépenses et revenus' },
   { valeur: 'compte',         libelle: 'Mouvements entre comptes' },
   { valeur: 'organisme',      libelle: 'Remboursements par un organisme ou une personne' },
+  { valeur: 'reserves',       libelle: 'Mouvements de réserves' },
   { valeur: 'provisions',     libelle: 'Provisions (mensuelles et annuelles)' },
   { valeur: 'prov-mensuelle', libelle: 'Provisions mensuelles' },
   { valeur: 'prov-annuelle',  libelle: 'Provisions annuelles' },
@@ -32,6 +33,8 @@ const PROVISIONS_TYPE = {
   'prov-mensuelle': ['mensuelle'],
   'prov-annuelle': ['annuelle'],
 };
+// Types pour lesquels on affiche les mouvements de réserves
+const RESERVES_TYPE = new Set(['tout', 'reserves']);
 const LIMITE = 300;
 const aujourdhui = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-JJ
 // Filtres par défaut : tous les comptes, mois en cours, tous statuts, tout type, toutes les rubriques
@@ -224,7 +227,9 @@ export function afficherSuivi(conteneur) {
       }
       .form-operation .pied-lignes.a-droite { justify-content: flex-end; }
       .form-operation [data-ref="bloc-lignes"] { margin-top: 14px; }
-      tr.ligne-provision td { font-style: italic; background: color-mix(in srgb, var(--accent) 5%, transparent); }
+      tr.ligne-provision td, tr.ligne-reserve td { font-style: italic; }
+      tr.ligne-provision td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+      tr.ligne-reserve td { background: color-mix(in srgb, var(--accent) 9%, transparent); }
     </style>`;
   const $ = ref => conteneur.querySelector(`[data-ref="${ref}"]`);
   async function sauvegarder(texte) {
@@ -316,6 +321,59 @@ export function afficherSuivi(conteneur) {
     for (const o of ops) o.montant_affiche = filtres.mois ? o.montant_mois : o.montant_total;
     return { ops, tronque };
   }
+  // Mouvements de réserves qui pèsent sur l'argent disponible (lecture seule) :
+  // dotations (mises de côté, ou retraits si négatives) faites sur un compte courant.
+  // Mois = mois de la date du mouvement ; statut : réalisé si la date est passée, prévu sinon.
+  // Montant affiché signé comme une opération : −X mis de côté, +X rendu au mois.
+  function lireReserves() {
+    if (!RESERVES_TYPE.has(filtres.type)) return [];
+    const jour = aujourdhui();
+    const where = ["m.type = 'dotation'", "c.type = 'Courant'"];
+    const params = [];
+    if (filtres.compte) { where.push('m.compte_id = ?'); params.push(Number(filtres.compte)); }
+    if (filtres.mois) { where.push('substr(m.date, 1, 7) = ?'); params.push(filtres.mois); }
+    if (filtres.statut === 'realisee') { where.push('m.date <= ?'); params.push(jour); }
+    if (filtres.statut === 'prevue') { where.push('m.date > ?'); params.push(jour); }
+    if (filtres.rubrique) {
+      const ids = descendants(Number(filtres.rubrique));
+      where.push(`r.rubrique_id IN (${ids.map(() => '?').join(',')})`);
+      params.push(...ids);
+    }
+    const texte = filtres.texte.trim();
+    if (texte) {
+      where.push('(r.nom LIKE ? OR m.libelle LIKE ?)');
+      params.push(`%${texte}%`, `%${texte}%`);
+    }
+    return db.lire(`
+      SELECT m.id, m.date, m.montant, m.libelle, m.compte_id, r.nom AS reserve, r.rubrique_id
+      FROM mouvements_reserve m
+      JOIN reserves r ON r.id = m.reserve_id
+      JOIN comptes c ON c.id = m.compte_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY m.date DESC, m.id DESC`, params)
+      .map(x => ({ ...x, montantMois: -x.montant, realise: x.date <= jour }));
+  }
+  function ligneReserve(x) {
+    const tr = document.createElement('tr');
+    tr.className = 'ligne-reserve';
+    const detail = [`Réserve « ${x.reserve} »`, x.libelle].filter(Boolean).join(' — ');
+    const tdMontant = creer('td', x.montantMois < 0 ? 'num negatif' : 'num', euros(x.montantMois));
+    tdMontant.title = x.montantMois < 0 ? 'Argent mis de côté dans la réserve' : 'Argent repris de la réserve';
+    const lien = creer('a', 'discret', 'Voir les réserves');
+    lien.href = '#/reserves';
+    const tdActions = creer('td', 'col-actions');
+    tdActions.append(lien);
+    tr.append(
+      creer('td', null, dateFr(x.date)),
+      creer('td', null, nomCompte(x.compte_id)),
+      creer('td', null, x.rubrique_id ? chemin(x.rubrique_id) : '—'),
+      creer('td', null, detail),
+      creer('td', null, moisFr(x.date)),
+      tdMontant,
+      creer('td', null, x.realise ? 'Réserve' : 'Réserve (prévue)'),
+      tdActions);
+    return tr;
+  }
   // Provisions du mois filtré (mois en cours si aucun mois n'est choisi), en lecture seule.
   // Montant affiché = effet sur le mois, signé comme une opération : −X mis de côté, +X compensation.
   function lireProvisions() {
@@ -369,16 +427,19 @@ export function afficherSuivi(conteneur) {
   const virementModifiable = o => o.operation_liee_id === null && o.virement_id === null && o.virement_contrepartie === null;
   function dessiner() {
     const { ops, tronque } = lireOperations();
+    const mvtsReserves = lireReserves();
     const { mois, provisions } = lireProvisions();
     const totalOps = ops.reduce((s, o) => s + o.montant_affiche, 0);
+    const totalRes = mvtsReserves.reduce((s, x) => s + x.montantMois, 0);
     const totalProv = provisions.reduce((s, p) => s + p.montantMois, 0);
     $('entete-montant').textContent = filtres.mois ? `Montant (${moisFr(`${filtres.mois}-01`)})` : 'Montant';
     const morceaux = [];
     if (ops.length > 0) morceaux.push(`${ops.length} opération(s)`);
+    if (mvtsReserves.length > 0) morceaux.push(`${mvtsReserves.length} mouvement(s) de réserve`);
     if (provisions.length > 0) morceaux.push(`${provisions.length} provision(s) sur ${moisFr(`${mois}-01`)}`);
     $('resume').textContent = morceaux.length === 0
       ? 'Aucune opération ne correspond aux filtres.'
-      : `${morceaux.join(' et ')}.` +
+      : `${morceaux.join(', ')}.` +
         (filtres.mois && ops.length > 0 ? ' Montants : part imputée sur le mois choisi.' : '') +
         (tronque ? ` Seules les ${LIMITE} premières opérations sont affichées : affine les filtres.` : '') +
         (provisions.length > 0 && !filtres.mois ? ' Les provisions sont celles du mois en cours : choisis un mois pour en voir un autre.' : '');
@@ -417,7 +478,8 @@ export function afficherSuivi(conteneur) {
       tr.append(tdActions);
       return tr;
     });
-    $('liste').replaceChildren(...lignesOps, ...provisions.map(p => ligneProvision(p, mois)));
+    $('liste').replaceChildren(...lignesOps, ...mvtsReserves.map(ligneReserve),
+                               ...provisions.map(p => ligneProvision(p, mois)));
     // Totaux de ce qui est affiché
     const pied = [];
     const ligneTotal = (libelle, montant, fort) => {
@@ -428,10 +490,15 @@ export function afficherSuivi(conteneur) {
       tr.append(td, creer('td', montant < 0 ? 'num negatif' : 'num', euros(montant)), creer('td'), creer('td'));
       return tr;
     };
-    if (ops.length > 0 && provisions.length > 0) {
-      pied.push(ligneTotal('Opérations', totalOps, false), ligneTotal('Provisions', totalProv, false));
+    const categories = [
+      ['Opérations', ops.length, totalOps],
+      ['Réserves', mvtsReserves.length, totalRes],
+      ['Provisions', provisions.length, totalProv],
+    ].filter(([, n]) => n > 0);
+    if (categories.length > 1) {
+      for (const [libelle, , total] of categories) pied.push(ligneTotal(libelle, total, false));
     }
-    if (ops.length > 0 || provisions.length > 0) pied.push(ligneTotal('Total', totalOps + totalProv, true));
+    if (categories.length > 0) pied.push(ligneTotal('Total', totalOps + totalRes + totalProv, true));
     $('total').replaceChildren(...pied);
   }
 
