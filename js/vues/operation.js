@@ -1,7 +1,7 @@
 import * as db from '../db.js';
 import { message, euros, lireMontant, montantPourSaisie, dateFr, normaliser } from '../outils.js';
 import { afficherFormTransfert } from './transfert.js';
-
+import { ouvrirEditionOperation } from './edition-operation.js';
 // ⚠️ Valeurs identiques aux CHECK de schema.sql
 const STATUTS = [
   { valeur: 'realisee', libelle: 'Réalisée' },
@@ -12,20 +12,16 @@ const TYPE_EXTERNE = 'Externe';
 const ORGANISMES = ['Sécurité sociale', 'Mutuelle', 'Employeur (note de frais)'];
 const PREFIXE_PERSONNE = 'Remboursement par ';
 const MAX_RESULTATS_RAPIDES = 30;
-
 // Conservés d'une saisie à l'autre
 const memo = { compte: '', sens: '-1', statut: 'realisee', date: '', mode: 'operation' };
-
 const aujourdhui = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-JJ, heure locale
 const moisDe = iso => (iso || aujourdhui()).slice(0, 7);         // '2026-11-06' → '2026-11'
 const moisFr = m => `${m.slice(5, 7)}/${m.slice(0, 4)}`;          // '2026-11' → '11/2026'
-
 function decalerMois(mois, n) {
   const [a, m] = mois.split('-').map(Number);
   const d = new Date(a, m - 1 + n, 1);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
-
 // Répartit un montant (centimes) au prorata de poids ; les centimes restants vont sur le dernier
 function repartir(montant, poids) {
   const totalPoids = poids.reduce((s, p) => s + p, 0);
@@ -33,34 +29,29 @@ function repartir(montant, poids) {
   parts[parts.length - 1] += montant - parts.reduce((s, p) => s + p, 0);
   return parts;
 }
-
 function creer(balise, classe, texte) {
   const e = document.createElement(balise);
   if (classe) e.className = classe;
   if (texte !== undefined) e.textContent = texte;
   return e;
 }
-
 function option(valeur, texte) {
   const o = document.createElement('option');
   o.value = valeur;
   o.textContent = texte;
   return o;
 }
-
 function champ(libelle, element) {
   const label = creer('label');
   label.append(document.createTextNode(libelle), element);
   return label;
 }
-
 function bouton(texte, classes, action) {
   const b = creer('button', classes, texte);
   b.type = 'button';
   b.addEventListener('click', action);
   return b;
 }
-
 // Arbre des rubriques actives + chemin et ancêtres de n'importe quelle rubrique
 function chargerRubriques() {
   const toutes = db.lire('SELECT id, nom, parent_id, actif FROM rubriques');
@@ -88,7 +79,6 @@ function chargerRubriques() {
   };
   return { racines, parId, chemin, ancetres };
 }
-
 // integration (facultatif) : saisie détaillée d'une ligne de relevé bancaire
 //   { compteId, sens, montant, date, mois, rubriqueId, detail, libelleBancaire,
 //     onEnregistre: async texte => …, onAnnuler: () => … }
@@ -103,17 +93,14 @@ export function afficherOperation(conteneur, integration = null) {
   const nomCompte = id => compteParId.get(id)?.nom ?? '?';
   const estExterne = id => compteParId.get(id)?.type === TYPE_EXTERNE;
   const libelleCompte = c => (c.type === TYPE_EXTERNE ? `${c.nom} (externe)` : c.nom);
-
   // Comptes qui peuvent payer : les tiens d'abord, puis les comptes externes (avances)
   const payeurs = [...tousComptes.filter(c => c.type !== TYPE_EXTERNE),
                    ...tousComptes.filter(c => c.type === TYPE_EXTERNE)];
-
   // Personnes déjà saisies (libellés « Remboursement par … » hors mouvements entre comptes)
   const personnes = db.lire(
     `SELECT DISTINCT substr(libelle_bancaire, ?) AS nom FROM operations
      WHERE libelle_bancaire LIKE ? AND contrepartie_id IS NULL AND operation_liee_id IS NOT NULL
      ORDER BY nom`, [PREFIXE_PERSONNE.length + 1, `${PREFIXE_PERSONNE}%`]).map(p => p.nom);
-
   // Dépenses rapides actives
   const rapides = db.lire('SELECT id, compte_id, rubrique_id, detail, montant FROM depenses_rapides WHERE actif = 1');
   const rembsRapides = db.lire(
@@ -127,7 +114,6 @@ export function afficherOperation(conteneur, integration = null) {
     ].join(' '));
   }
   rapides.sort((a, b) => a.libelle.localeCompare(b.libelle, 'fr', { sensitivity: 'base' }));
-
   // Réserves actives reliées à une rubrique, avec leur argent disponible par compte
   const reserves = new Map();
   for (const x of db.lire(`
@@ -144,7 +130,6 @@ export function afficherOperation(conteneur, integration = null) {
     r.parCompte.set(x.compte_id, x.solde);
     r.solde += x.solde;
   }
-
   // Étapes d'une dette : un compte externe passe toujours par son compte pivot
   // Renvoie [[débiteur, créancier], …] ou null si le compte externe n'a pas de pivot
   function etapesDette(debiteur, crediteur) {
@@ -157,13 +142,12 @@ export function afficherOperation(conteneur, integration = null) {
     }
     return [[debiteur, crediteur]];
   }
-
   let rubriqueIds = []; // rubriques choisies : [N1, N2, N3]
   let lignes = [];      // répartition : { mois, texte }
   let rembs = [];       // remboursements : { type, source, compteId, texte, date, auto }
   let compteur = 0;
   let resAuto = true;   // le montant pris dans la réserve suit automatiquement la dépense
-
+  let enEdition = null; // id de l'opération récente en cours de modification
   conteneur.innerHTML = `
     <style>
       .form-operation .grille-rubrique { grid-template-columns: repeat(3, minmax(150px, 1fr)) minmax(200px, 2fr); }
@@ -242,22 +226,21 @@ export function afficherOperation(conteneur, integration = null) {
         </div>
       </form>
     </section>
+    <section class="panneau" data-ref="bloc-edition" hidden></section>
     <section data-ref="section-recentes">
       <h2>Dernières opérations saisies</h2>
       <p class="message" data-ref="vide" hidden>Aucune opération pour l'instant.</p>
       <div class="defilement">
         <table>
           <thead><tr>
-            <th>Date banque</th><th>Compte</th><th>Rubrique</th><th>Détail</th>
+            <th>Date banque</th><th>Compte</th><th>Type</th><th>Rubrique</th><th>Détail</th>
             <th class="num">Montant</th><th class="num">Remboursé</th><th>Statut</th><th class="col-actions">Actions</th>
           </tr></thead>
           <tbody data-ref="recentes"></tbody>
         </table>
       </div>
     </section>`;
-
   const $ = ref => conteneur.querySelector(`[data-ref="${ref}"]`);
-
   // Mode intégration d'un relevé : on masque ce qui ne sert pas
   if (integration) {
     $('retour').hidden = true;
@@ -268,14 +251,12 @@ export function afficherOperation(conteneur, integration = null) {
     $('enregistrer').textContent = 'Intégrer cette opération';
     $('vider').textContent = 'Annuler';
   }
-
   // ---------- En-tête de l'opération ----------
   $('compte').append(option('', '— Choisir un compte —'),
                      ...payeurs.map(c => option(String(c.id), libelleCompte(c))));
   for (const s of STATUTS) $('statut').append(option(s.valeur, s.libelle));
   conteneur.querySelector('#liste-organismes').append(...ORGANISMES.map(o => option(o, o)));
   conteneur.querySelector('#liste-personnes').append(...personnes.map(p => option(p, p)));
-
   if (integration) {
     $('compte').value = String(integration.compteId);
     $('sens').value = String(integration.sens);
@@ -297,7 +278,6 @@ export function afficherOperation(conteneur, integration = null) {
   if (!payeurs.some(c => c.type !== TYPE_EXTERNE)) {
     message("Aucun compte actif : crée d'abord un compte dans « Gérer les comptes ».", 'erreur');
   }
-
   // Le mois d'imputation suit la date banque tant qu'on ne l'a pas modifié
   $('date').addEventListener('change', () => {
     for (const l of lignes) {
@@ -306,7 +286,6 @@ export function afficherOperation(conteneur, integration = null) {
       if (l.champMois) l.champMois.value = l.mois;
     }
   });
-
   // Une dépense prévue n'a pas encore de date banque : on vide et on grise le champ
   function majStatut() {
     const prevue = $('statut').value === 'prevue';
@@ -319,14 +298,12 @@ export function afficherOperation(conteneur, integration = null) {
     }
   }
   $('statut').addEventListener('change', majStatut);
-
   // La part réserve et la ligne unique suivent le montant total
   $('montant').addEventListener('input', () => {
     majChampsReserve(); // met aussi à jour la ligne unique et le reste à répartir
     majRembAuto();
     majNet();
   });
-
   // Remboursements : uniquement pour une dépense. Un compte externe ne saisit que des avances.
   function majSens() {
     const payeur = Number($('compte').value);
@@ -343,7 +320,6 @@ export function afficherOperation(conteneur, integration = null) {
   }
   $('sens').addEventListener('change', majSens);
   $('compte').addEventListener('change', () => { majSens(); dessinerRembs(); });
-
   // ---------- Rubriques en cascade ----------
   const selectsRubrique = [$('n1'), $('n2'), $('n3')];
   function majCascade() {
@@ -369,13 +345,11 @@ export function afficherOperation(conteneur, integration = null) {
     majCascade();
     majReserve();
   }));
-
   // Rubrique utilisable = la dernière choisie, si elle n'a pas de sous-rubrique
   function rubriqueFeuille() {
     const r = parId.get(rubriqueIds[rubriqueIds.length - 1]);
     return r && r.actif && r.enfants.length === 0 ? r.id : null;
   }
-
   // ---------- Réserve ----------
   // Réserves dont la rubrique est la rubrique choisie ou l'une de ses rubriques parentes
   function reservesEligibles() {
@@ -388,7 +362,6 @@ export function afficherOperation(conteneur, integration = null) {
   const reserveChoisie = () => reserves.get(Number($('res-reserve').value)) ?? null;
   const utiliseReserve = () => !$('bloc-reserve').hidden && $('res-utiliser').checked;
   const montantReserve = () => (utiliseReserve() ? (lireMontant($('res-montant').value) ?? 0) : 0);
-
   function majReserve() {
     const eligibles = reservesEligibles();
     $('bloc-reserve').hidden = eligibles.length === 0;
@@ -406,7 +379,6 @@ export function afficherOperation(conteneur, integration = null) {
     }
     majChampsReserve();
   }
-
   function majComptesReserve() {
     const r = reserveChoisie();
     const avant = $('res-compte').value;
@@ -417,7 +389,6 @@ export function afficherOperation(conteneur, integration = null) {
     if (comptesR.some(([id]) => String(id) === avant)) $('res-compte').value = avant;
     else if (comptesR.some(([id]) => String(id) === payeur)) $('res-compte').value = payeur;
   }
-
   function majChampsReserve() {
     const actif = utiliseReserve();
     for (const ref of ['res-reserve', 'res-compte', 'res-montant']) $(ref).disabled = !actif;
@@ -448,12 +419,10 @@ export function afficherOperation(conteneur, integration = null) {
   $('res-reserve').addEventListener('change', () => { resAuto = true; majComptesReserve(); majChampsReserve(); });
   $('res-compte').addEventListener('change', () => { resAuto = true; majChampsReserve(); });
   $('res-montant').addEventListener('input', () => { resAuto = false; majLigneAuto(); majReste(); });
-
   // ---------- Répartition par mois ----------
   const nouvelleLigne = () => ({
     cle: ++compteur, texte: '', mois: moisDe($('date').value), auto: true, moisAuto: true,
   });
-
   // Avec un seul mois, la ligne reprend automatiquement le montant restant (hors part réserve)
   function majLigneAuto() {
     if (lignes.length !== 1 || !lignes[0].auto) return;
@@ -466,7 +435,6 @@ export function afficherOperation(conteneur, integration = null) {
     }
     if (lignes[0].champMontant) lignes[0].champMontant.value = lignes[0].texte;
   }
-
   function blocLigne(l, i) {
     const bloc = creer('div', 'ligne');
     const mois = document.createElement('input');
@@ -488,12 +456,10 @@ export function afficherOperation(conteneur, integration = null) {
     bloc.append(champ("Mois d'imputation", mois), champ('Montant (€)', montant), actions);
     return bloc;
   }
-
   function dessinerLignes() {
     $('lignes').replaceChildren(...lignes.map((l, i) => blocLigne(l, i)));
     majReste();
   }
-
   function majReste() {
     const zone = $('reste');
     const afficher = (texte, classe) => { zone.textContent = texte; zone.className = `reste ${classe}`; };
@@ -524,7 +490,6 @@ export function afficherOperation(conteneur, integration = null) {
       afficher(`Répartition supérieure au montant à répartir de ${euros(-ecart)}`, 'erreur');
     }
   }
-
   function echelonner(i) {
     const l = lignes[i];
     const total = lireMontant(l.texte);
@@ -546,16 +511,13 @@ export function afficherOperation(conteneur, integration = null) {
     dessinerLignes();
     message(`Montant réparti sur ${n} mois.`, 'succes');
   }
-
   function retirer(i) {
     if (lignes.length === 1) lignes = [nouvelleLigne()];
     else lignes.splice(i, 1);
     dessinerLignes();
   }
-
   // ---------- Remboursements ----------
   const LIBELLES_SOURCE = { organisme: 'Organisme', personne: 'Personne', compte: 'Compte' };
-
   function blocRemb(r, i) {
     const bloc = creer('div', 'ligne ligne-remb');
     const type = document.createElement('select');
@@ -602,12 +564,10 @@ export function afficherOperation(conteneur, integration = null) {
       bouton('Retirer', 'petit danger', () => { rembs.splice(i, 1); dessinerRembs(); }));
     return bloc;
   }
-
   function dessinerRembs() {
     $('rembs').replaceChildren(...rembs.map((r, i) => blocRemb(r, i)));
     majNet();
   }
-
   // Un remboursement « le reste » (venu d'une dépense rapide) suit le montant de la dépense
   function majRembAuto() {
     const auto = rembs.find(r => r.auto);
@@ -617,7 +577,6 @@ export function afficherOperation(conteneur, integration = null) {
     auto.texte = total - fixe > 0 ? montantPourSaisie(total - fixe) : '';
     if (auto.champMontant) auto.champMontant.value = auto.texte;
   }
-
   function majNet() {
     const zone = $('net');
     const afficher = (texte, classe) => { zone.textContent = texte; zone.className = `reste ${classe}`; };
@@ -632,7 +591,6 @@ export function afficherOperation(conteneur, integration = null) {
     if (somme > total) afficher(`Remboursements supérieurs à la dépense de ${euros(somme - total)}`, 'erreur');
     else afficher(`Reste à ta charge : ${euros(total - somme)}`, 'succes');
   }
-
   $('ajout-remb').addEventListener('click', () => {
     const total = lireMontant($('montant').value) ?? 0;
     const deja = rembs.reduce((s, r) => s + (lireMontant(r.texte) ?? 0), 0);
@@ -643,12 +601,10 @@ export function afficherOperation(conteneur, integration = null) {
     });
     dessinerRembs();
   });
-
   $('vider').addEventListener('click', () => {
     if (integration) integration.onAnnuler();
     else afficherOperation(conteneur);
   });
-
   // ---------- Dépense rapide : pré-remplissage ----------
   function appliquerRapide(id) {
     const r = rapides.find(x => x.id === id);
@@ -688,7 +644,6 @@ export function afficherOperation(conteneur, integration = null) {
     $('montant').focus();
     $('montant').select();
   }
-
   // ---------- Dépense rapide : barre de recherche ----------
   function dessinerResultats() {
     const liste = $('resultats-rapides');
@@ -725,13 +680,11 @@ export function afficherOperation(conteneur, integration = null) {
     }
     liste.replaceChildren(...elements);
   }
-
   function choisirRapide(r) {
     $('recherche-rapide').value = '';
     dessinerResultats();
     appliquerRapide(r.id);
   }
-
   $('recherche-rapide').addEventListener('input', dessinerResultats);
   $('recherche-rapide').addEventListener('keydown', e => {
     if (e.key === 'Enter') { // prend le premier résultat (sans envoyer le formulaire)
@@ -742,7 +695,6 @@ export function afficherOperation(conteneur, integration = null) {
       dessinerResultats();
     }
   });
-
   // ---------- Enregistrement ----------
   async function sauvegarder(texteSucces) {
     try {
@@ -753,7 +705,6 @@ export function afficherOperation(conteneur, integration = null) {
     }
     afficherOperation(conteneur);
   }
-
   // Crée une opération et ses lignes ; renvoie son id
   function inserer({ compteId, statut, montant, date, libelle, lieeA, rubrique, detail, lignesMois }) {
     db.executer(
@@ -768,7 +719,6 @@ export function afficherOperation(conteneur, integration = null) {
       [id, rubrique, l.montant, detail, l.mois, i + 1, l.reserveId ?? null]));
     return id;
   }
-
   $('form').addEventListener('submit', async evenement => {
     evenement.preventDefault();
     const compteId = Number($('compte').value);
@@ -779,7 +729,6 @@ export function afficherOperation(conteneur, integration = null) {
     const rubrique = rubriqueFeuille();
     const detail = $('detail').value.trim() || null;
     const payeurExterne = estExterne(compteId);
-
     if (!compteId) return message('Choisis un compte.', 'erreur');
     if (payeurExterne && sens !== -1) return message('Un compte externe ne peut saisir que des dépenses avancées.', 'erreur');
     if (!total || total < 0) {
@@ -787,7 +736,6 @@ export function afficherOperation(conteneur, integration = null) {
     }
     if (statut === 'realisee' && !date) return message('La date banque est obligatoire pour une opération réalisée.', 'erreur');
     if (!rubrique) return message("Choisis la rubrique jusqu'au dernier niveau.", 'erreur');
-
     // Part de la dépense prise dans une réserve
     let reserve = null;
     if (sens === -1 && utiliseReserve()) {
@@ -805,7 +753,6 @@ export function afficherOperation(conteneur, integration = null) {
     }
     const aRepartir = total - (reserve?.montant ?? 0);
     const moisReserve = `${moisDe(date)}-01`;
-
     // Répartition par mois (hors part prise dans la réserve)
     const mensuel = [];
     if (aRepartir > 0) {
@@ -821,7 +768,6 @@ export function afficherOperation(conteneur, integration = null) {
         return message(`La répartition (${euros(somme)}) ne correspond pas au montant à répartir (${euros(aRepartir)}).`, 'erreur');
       }
     }
-
     // Remboursements (dépense uniquement)
     const aRembourser = [];
     let totalRemb = 0;
@@ -855,7 +801,6 @@ export function afficherOperation(conteneur, integration = null) {
       return message(`Une dépense avancée par ${nomCompte(compteId)} doit être entièrement prise en charge ` +
                      `par tes comptes (« Un autre compte », pour ${euros(total)}).`, 'erreur');
     }
-
     // Les remboursements sont imputés sur les mêmes mois que la dépense, au prorata
     // (sur le mois de la dépense si elle est entièrement financée par la réserve)
     const basesRemb = mensuel.length > 0 ? mensuel : [{ montant: total, mois: moisReserve }];
@@ -864,7 +809,6 @@ export function afficherOperation(conteneur, integration = null) {
       repartir(montant, poids)
         .map((p, k) => ({ montant: signe * p, mois: basesRemb[k].mois }))
         .filter(l => l.montant !== 0);
-
     // Une dette = deux opérations reliées : −X chez le débiteur, +X chez le créancier
     const creerDette = (debiteur, crediteur, montant, commun) => {
       const idDeb = inserer({ ...commun, compteId: debiteur, montant: -montant,
@@ -874,7 +818,6 @@ export function afficherOperation(conteneur, integration = null) {
       db.executer('UPDATE operations SET contrepartie_id = ? WHERE id = ?', [idCred, idDeb]);
       db.executer('UPDATE operations SET contrepartie_id = ? WHERE id = ?', [idDeb, idCred]);
     };
-
     try {
       db.executer('BEGIN');
       const lignesDepense = mensuel.map(l => ({ montant: sens * l.montant, mois: l.mois }));
@@ -910,7 +853,6 @@ export function afficherOperation(conteneur, integration = null) {
       try { db.executer('ROLLBACK'); } catch { /* aucune transaction en cours */ }
       return message(`Enregistrement impossible : ${e.message}`, 'erreur');
     }
-
     const surMois = mensuel.length > 1 ? `, sur ${mensuel.length} mois` : '';
     const avecReserve = reserve ? `, dont ${euros(reserve.montant)} pris dans la réserve « ${reserve.nom} »` : '';
     const avecRemb = aRembourser.length > 0 ? `, avec ${aRembourser.length} remboursement(s)` : '';
@@ -922,7 +864,6 @@ export function afficherOperation(conteneur, integration = null) {
     Object.assign(memo, { compte: String(compteId), sens: String(sens), statut, date: date ?? memo.date });
     await sauvegarder(texte);
   });
-
   // ---------- Dernières opérations (hors remboursements et virements entre comptes) ----------
   const recentes = integration ? [] : db.lire(`
     SELECT o.id, o.date_banque, o.statut, o.montant_total, o.compte_id, c.nom AS compte,
@@ -945,7 +886,6 @@ export function afficherOperation(conteneur, integration = null) {
     ORDER BY o.id DESC
     LIMIT 15`);
   $('vide').hidden = recentes.length > 0;
-
   async function supprimerOperation(o) {
     if (o.nb_regles > 0) {
       return message('Des remboursements de cette opération ont déjà été réglés par un virement. ' +
@@ -967,7 +907,15 @@ export function afficherOperation(conteneur, integration = null) {
     }
     await sauvegarder('Opération supprimée.');
   }
-
+  // Modification : volet au-dessus du tableau (même fonctionnement que dans « Suivi des opérations »)
+  function modifierOperation(o) {
+    enEdition = o.id;
+    dessinerRecentes();
+    ouvrirEditionOperation($('bloc-edition'), o.id, {
+      onEnregistre: texte => sauvegarder(texte),
+      onFermer: () => { enEdition = null; dessinerRecentes(); },
+    });
+  }
   // Remboursements liés aux dépenses affichées, regroupés par dépense
   const ids = recentes.map(o => o.id);
   const liees = new Map();
@@ -984,40 +932,49 @@ export function afficherOperation(conteneur, integration = null) {
       liees.get(r.operation_liee_id).push(r);
     }
   }
-
   const libelleStatut = v => STATUTS.find(s => s.valeur === v)?.libelle ?? v;
-  for (const o of recentes) {
-    const tr = document.createElement('tr');
-    let rubrique = o.rubrique_id ? chemin(o.rubrique_id) : '—';
-    if (o.nb_mois > 1) rubrique += ` (sur ${o.nb_mois} mois)`;
-    if (o.par_reserve) rubrique += ` · ${euros(o.par_reserve)} pris en réserve`;
-    for (const valeur of [dateFr(o.date_banque), o.compte, rubrique, o.detail ?? '—']) {
-      tr.append(creer('td', null, valeur));
-    }
-    tr.append(
-      creer('td', o.montant_total < 0 ? 'num negatif' : 'num', euros(o.montant_total)),
-      creer('td', 'num', o.rembourse ? euros(o.rembourse) : '—'),
-      creer('td', null, libelleStatut(o.statut)));
-    const tdActions = creer('td', 'col-actions');
-    tdActions.append(bouton('Supprimer', 'petit danger', () => supprimerOperation(o)));
-    tr.append(tdActions);
-    $('recentes').append(tr);
-    for (const r of liees.get(o.id) ?? []) {
-      const sous = document.createElement('tr');
-      sous.className = 'sous-ligne';
-      sous.append(
-        creer('td', null, dateFr(r.date_banque)),
-        creer('td', null, r.compte),
-        creer('td', 'libelle-remb', `↳ ${r.libelle_bancaire ?? 'Remboursement'}`),
-        creer('td', null, ''),
-        creer('td', r.montant_total < 0 ? 'num negatif' : 'num', euros(r.montant_total)),
-        creer('td', null, ''),
-        creer('td', null, libelleStatut(r.statut)),
-        creer('td', 'col-actions', ''));
-      $('recentes').append(sous);
+  const libelleType = montant => (montant < 0 ? 'Dépense' : 'Revenu');
+  function dessinerRecentes() {
+    $('recentes').replaceChildren();
+    for (const o of recentes) {
+      const tr = document.createElement('tr');
+      if (o.id === enEdition) tr.className = 'selection';
+      let rubrique = o.rubrique_id ? chemin(o.rubrique_id) : '—';
+      if (o.nb_mois > 1) rubrique += ` (sur ${o.nb_mois} mois)`;
+      if (o.par_reserve) rubrique += ` · ${euros(o.par_reserve)} pris en réserve`;
+      for (const valeur of [dateFr(o.date_banque), o.compte, libelleType(o.montant_total), rubrique, o.detail ?? '—']) {
+        tr.append(creer('td', null, valeur));
+      }
+      tr.append(
+        creer('td', o.montant_total < 0 ? 'num negatif' : 'num', euros(o.montant_total)),
+        creer('td', 'num', o.rembourse ? euros(o.rembourse) : '—'),
+        creer('td', null, libelleStatut(o.statut)));
+      const tdActions = creer('td', 'col-actions');
+      const actions = creer('div', 'actions-ligne');
+      actions.append(
+        bouton('Modifier', 'petit secondaire', () => modifierOperation(o)),
+        bouton('Supprimer', 'petit danger', () => supprimerOperation(o)));
+      tdActions.append(actions);
+      tr.append(tdActions);
+      $('recentes').append(tr);
+      for (const r of liees.get(o.id) ?? []) {
+        const sous = document.createElement('tr');
+        sous.className = 'sous-ligne';
+        sous.append(
+          creer('td', null, dateFr(r.date_banque)),
+          creer('td', null, r.compte),
+          creer('td', null, 'Remboursement'),
+          creer('td', 'libelle-remb', `↳ ${r.libelle_bancaire ?? 'Remboursement'}`),
+          creer('td', null, ''),
+          creer('td', r.montant_total < 0 ? 'num negatif' : 'num', euros(r.montant_total)),
+          creer('td', null, ''),
+          creer('td', null, libelleStatut(r.statut)),
+          creer('td', 'col-actions', ''));
+        $('recentes').append(sous);
+      }
     }
   }
-
+  dessinerRecentes();
   // ---------- Choix du formulaire ----------
   if (!integration) afficherFormTransfert($('bloc-transfert'), sauvegarder);
   function majMode() {
@@ -1031,7 +988,6 @@ export function afficherOperation(conteneur, integration = null) {
   }
   $('mode-operation').addEventListener('click', () => { memo.mode = 'operation'; majMode(); });
   $('mode-transfert').addEventListener('click', () => { memo.mode = 'transfert'; majMode(); });
-
   // ---------- Démarrage ----------
   majCascade();
   majSens();
@@ -1045,7 +1001,6 @@ export function afficherOperation(conteneur, integration = null) {
   majReserve();
   dessinerRembs();
   majMode();
-
   // Curseur directement dans la recherche de dépense rapide (ou sur le détail en intégration)
   if (integration) $('detail').focus();
   else if (memo.mode === 'operation') $('recherche-rapide').focus();
