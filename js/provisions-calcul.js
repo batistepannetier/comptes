@@ -1,41 +1,32 @@
 import * as db from './db.js';
-
 export const TYPES_PROVISION = [
   { valeur: 'mensuelle', libelle: 'Mensuelle' },
   { valeur: 'annuelle',  libelle: 'Annuelle' },
 ];
-
 // ---------- Outils de dates (mois au format AAAA-MM) ----------
 const pad = n => String(n).padStart(2, '0');
-
 // Mois courant : { annee: 2026, mois: 0 à 11 }
 export function moisCourant() {
   const d = new Date();
   return { annee: d.getFullYear(), mois: d.getMonth() };
 }
-
 // (2026, 0) → "2026-01"
 export const moisTexte = (annee, m) => `${annee}-${pad(m + 1)}`;
-
 // ("2026-01", -1) → "2025-12"
 export function moisDecale(texte, n) {
   const total = Number(texte.slice(0, 4)) * 12 + Number(texte.slice(5, 7)) - 1 + n;
   return moisTexte(Math.floor(total / 12), ((total % 12) + 12) % 12);
 }
-
 // "2026-09" → "09/2026" ; null → "…"
 export const formatMois = texte => (texte ? `${texte.slice(5, 7)}/${texte.slice(0, 4)}` : '…');
-
 // Période lisible : "2026 → …" (annuelle) ou "01/2026 → 08/2026" (mensuelle)
 export function periodeTexte(p) {
   if (p.type === 'annuelle') return `${p.mois_debut.slice(0, 4)} → ${p.mois_fin ? p.mois_fin.slice(0, 4) : '…'}`;
   return `${formatMois(p.mois_debut)} → ${formatMois(p.mois_fin)}`;
 }
-
 // Deux périodes { mois_debut, mois_fin } se chevauchent-elles ?
 export const chevauche = (a, b) =>
   a.mois_debut <= (b.mois_fin ?? '9999-12') && b.mois_debut <= (a.mois_fin ?? '9999-12');
-
 // Mois au format AAAA-MM quel que soit le format stocké (AAAA, AAAA-MM ou AAAA-MM-JJ)
 function normaliserMois(texte, finAnnee) {
   if (!texte) return null;
@@ -44,7 +35,6 @@ function normaliserMois(texte, finAnnee) {
   return t.slice(0, 7);
 }
 const couvre = (p, mois) => p.debut <= mois && (p.fin === null || p.fin >= mois);
-
 // Partage un montant (centimes) en n parts entières ; le reste va sur la dernière
 function partager(montant, n) {
   const part = Math.trunc(montant / n);
@@ -53,7 +43,6 @@ function partager(montant, n) {
   return parts;
 }
 const somme = t => t.reduce((s, x) => s + x, 0);
-
 // Compte courant (« monde ») de chaque compte : un courant est son propre monde ;
 // avec avecEpargne, une épargne appartient au monde de son compte de rattachement ; un compte externe à aucun
 function chargerMondes(avecEpargne) {
@@ -64,7 +53,6 @@ function chargerMondes(avecEpargne) {
   }
   return monde;
 }
-
 /**
  * Calcule toutes les provisions actives sur une année.
  * moisAnalyse : 0 à 11, le mois pour lequel on renvoie « restantMois ».
@@ -96,14 +84,12 @@ export function calculerProvisions(annee, moisAnalyse, options = {}) {
   // Premier mois encore ouvert (les mois avant sont terminés)
   const debutOuvert = annee === now.annee ? now.mois : (anneeClose ? 12 : 0);
   const moisDeLAnnee = Array.from({ length: 12 }, (_, m) => moisTexte(annee, m));
-
   const monde = chargerMondes(avecEpargne);
   const parents = new Map(db.lire('SELECT id, parent_id FROM rubriques').map(r => [r.id, r.parent_id]));
   const provisions = db.lire(
     'SELECT id, compte_id, rubrique_id, type, montant, mois_debut, mois_fin FROM provisions WHERE actif = 1')
     .map(p => ({ ...p, debut: normaliserMois(p.mois_debut, false), fin: normaliserMois(p.mois_fin, true) }))
     .filter(p => p.debut && p.debut <= `${annee}-12` && (p.fin === null || p.fin >= `${annee}-01`));
-
   // Anciennes utilisations de réserve reliées à une dépense sans ligne « réserve » : part financée (0 à 1)
   const finance = new Map(db.lire(`
     SELECT m.operation_id AS id, -SUM(m.montant) AS utilise, o.montant_total
@@ -114,14 +100,12 @@ export function calculerProvisions(annee, moisAnalyse, options = {}) {
                       WHERE x.operation_id = m.operation_id AND x.reserve_id IS NOT NULL)
     GROUP BY m.operation_id, o.montant_total`)
     .map(r => [r.id, r.montant_total === 0 ? 0 : Math.min(1, r.utilise / Math.abs(r.montant_total))]));
-
   // Reports en réserve du non-consommé de l'année
   const reports = new Map(db.lire(`
     SELECT provision_id AS id, SUM(montant) AS total
     FROM mouvements_reserve
     WHERE type = 'report' AND annee_provision = ? AND provision_id IS NOT NULL
     GROUP BY provision_id`, [annee]).map(r => [r.id, r.total]));
-
   // Index : plusieurs provisions possibles par compte et rubrique (une par période)
   const index = new Map();
   for (const p of provisions) {
@@ -149,7 +133,6 @@ export function calculerProvisions(annee, moisAnalyse, options = {}) {
     return profondeur.get(r);
   };
   const ordre = [...provisions].sort((a, b) => prof(b.rubrique_id) - prof(a.rubrique_id));
-
   // 1. Dépenses directes : chaque ligne va à la provision la plus précise de son monde
   const lignes = db.lire(`
     SELECT l.operation_id, l.rubrique_id, l.montant, l.mois_imputation, o.compte_id
@@ -165,7 +148,6 @@ export function calculerProvisions(annee, moisAnalyse, options = {}) {
     const p = provisionDepuis(w, l.rubrique_id, m);
     if (p) p.depenses[m] -= montant; // une dépense (négative) devient un montant dépensé positif
   }
-
   // 2. Dépassements : mois par mois, des rubriques les plus précises vers les plus larges
   const cumul = new Map(provisions.map(p => [p.id, 0])); // dépenses gardées depuis janvier (annuelles)
   for (let m = 0; m < 12; m++) {
@@ -189,7 +171,6 @@ export function calculerProvisions(annee, moisAnalyse, options = {}) {
       cumul.set(p.id, cumul.get(p.id) + total - p.remonte[m]);
     }
   }
-
   // 3. Effet sur chaque mois
   for (const p of provisions) {
     const garde = p.depenses.map((d, m) => d - p.remonte[m]);
@@ -241,7 +222,6 @@ export function calculerProvisions(annee, moisAnalyse, options = {}) {
   }
   return provisions;
 }
-
 /**
  * Montant d'une provision annuelle encore reportable en réserve pour une année :
  * année terminée → non-consommé libéré ; année en cours ou future → restant de l'année.
@@ -251,7 +231,6 @@ export function disponiblePourReport(provisionId, annee) {
   if (!p || p.type !== 'annuelle') return 0;
   return annee < moisCourant().annee ? p.libereAn : p.restantAnnee;
 }
-
 /**
  * Reste à vivre du mois en cours, pour chaque compte courant actif :
  * solde actuel + opérations prévues non passées (imputées jusqu'au mois en cours) − provisions restantes du mois
@@ -282,20 +261,24 @@ export function calculerResteAVivre() {
       return { ...c, provisions: provisionsRestantes, reste: c.solde + c.prevues - provisionsRestantes };
     });
 }
-
 /**
  * Argent disponible d'un mois, par compte courant actif (comptes épargne exclus) :
  *   revenus − dépenses imputés sur le mois (réalisés et prévus, quote-part des échelonnements,
- *   hors part prise dans une réserve) − effet des provisions du mois (une compensation s'ajoute).
+ *   hors part prise dans une réserve) − effet des provisions du mois (une compensation s'ajoute)
+ *   − dotations de réserves faites sur ce compte courant pendant le mois (date du mouvement ;
+ *   une dotation négative, c'est-à-dire un retrait de réserve, rend l'argent au mois).
+ * Les reports de provision en réserve, utilisations et transferts ne sont pas comptés : ils sont déjà
+ * pris en compte par les provisions, les lignes « réserve » des dépenses et les virements entre comptes.
  * listeMois : ['2026-11', '2026-12', …]
- * Renvoie [{ id, nom, mois: [{ mois, revenus, depenses, provisions, dispo }] }]
+ * Renvoie [{ id, nom, mois: [{ mois, revenus, depenses, provisions, reserves, dispo }] }]
  */
 export function calculerArgentDisponible(listeMois) {
   const courants = db.lire(
     "SELECT id, nom FROM comptes WHERE actif = 1 AND type = 'Courant' ORDER BY ordre_affichage, nom");
   if (courants.length === 0 || listeMois.length === 0) return [];
   const estCourant = new Set(courants.map(c => c.id));
-
+  const debut = `${listeMois[0]}-01`;
+  const fin = `${listeMois[listeMois.length - 1]}-31`;
   const flux = new Map(); // `${compte}|${mois}` → { revenus, depenses }
   for (const l of db.lire(`
     SELECT o.compte_id, substr(l.mois_imputation, 1, 7) AS mois,
@@ -304,27 +287,35 @@ export function calculerArgentDisponible(listeMois) {
     FROM lignes_operation l
     JOIN operations o ON o.id = l.operation_id
     WHERE l.reserve_id IS NULL AND l.mois_imputation BETWEEN ? AND ?
-    GROUP BY o.compte_id, substr(l.mois_imputation, 1, 7)`,
-    [`${listeMois[0]}-01`, `${listeMois[listeMois.length - 1]}-31`])) {
+    GROUP BY o.compte_id, substr(l.mois_imputation, 1, 7)`, [debut, fin])) {
     if (!estCourant.has(l.compte_id)) continue;
     flux.set(`${l.compte_id}|${l.mois}`, { revenus: l.revenus, depenses: l.depenses });
   }
-
+  // Dotations de réserves par compte courant et par mois (date du mouvement)
+  const dotations = new Map(); // `${compte}|${mois}` → montant mis de côté
+  for (const d of db.lire(`
+    SELECT compte_id, substr(date, 1, 7) AS mois, SUM(montant) AS montant
+    FROM mouvements_reserve
+    WHERE type = 'dotation' AND date BETWEEN ? AND ?
+    GROUP BY compte_id, substr(date, 1, 7)`, [debut, fin])) {
+    if (!estCourant.has(d.compte_id)) continue;
+    dotations.set(`${d.compte_id}|${d.mois}`, d.montant);
+  }
   const parAnnee = new Map();
   const provisionsDe = annee => {
     if (!parAnnee.has(annee)) parAnnee.set(annee, calculerProvisions(annee, 0, { avecEpargne: false }));
     return parAnnee.get(annee);
   };
-
   return courants.map(c => ({
     ...c,
     mois: listeMois.map(mois => {
       const f = flux.get(`${c.id}|${mois}`) ?? { revenus: 0, depenses: 0 };
+      const reserves = dotations.get(`${c.id}|${mois}`) ?? 0;
       const m = Number(mois.slice(5, 7)) - 1;
       const provisions = somme(provisionsDe(Number(mois.slice(0, 4)))
         .filter(p => p.compte_id === c.id)
         .map(p => p.effet[m]));
-      return { mois, ...f, provisions, dispo: f.revenus - f.depenses - provisions };
+      return { mois, ...f, provisions, reserves, dispo: f.revenus - f.depenses - provisions - reserves };
     }),
   }));
 }
