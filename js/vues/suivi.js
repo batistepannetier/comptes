@@ -35,6 +35,7 @@ const PROVISIONS_TYPE = {
 };
 // Types pour lesquels on affiche les mouvements de réserves
 const RESERVES_TYPE = new Set(['tout', 'reserves']);
+const TYPES_MVT = { dotation: 'Dotation', report: 'Report de provision', utilisation: 'Utilisation', transfert: 'Transfert' };
 const LIMITE = 300;
 const aujourdhui = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-JJ
 // Filtres par défaut : tous les comptes, mois en cours, tous statuts, tout type, toutes les rubriques
@@ -230,6 +231,7 @@ export function afficherSuivi(conteneur) {
       tr.ligne-provision td, tr.ligne-reserve td { font-style: italic; }
       tr.ligne-provision td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
       tr.ligne-reserve td { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+      tr.ligne-reserve.info td { opacity: 0.6; }
     </style>`;
   const $ = ref => conteneur.querySelector(`[data-ref="${ref}"]`);
   async function sauvegarder(texte) {
@@ -321,14 +323,16 @@ export function afficherSuivi(conteneur) {
     for (const o of ops) o.montant_affiche = filtres.mois ? o.montant_mois : o.montant_total;
     return { ops, tronque };
   }
-  // Mouvements de réserves qui pèsent sur l'argent disponible (lecture seule) :
-  // dotations (mises de côté, ou retraits si négatives) faites sur un compte courant.
+  // Tous les mouvements de réserves (lecture seule), comme dans la page Réserves.
+  // Seules les dotations sur un compte courant comptent dans le total (ce sont les seules qui pèsent
+  // sur l'argent disponible) ; les autres sont affichées pour information, car elles sont déjà comptées
+  // ailleurs (virement entre comptes, provision reportée, part réserve d'une dépense).
   // Mois = mois de la date du mouvement ; statut : réalisé si la date est passée, prévu sinon.
-  // Montant affiché signé comme une opération : −X mis de côté, +X rendu au mois.
+  // Montant affiché signé comme une opération : −X mis de côté, +X repris.
   function lireReserves() {
     if (!RESERVES_TYPE.has(filtres.type)) return [];
     const jour = aujourdhui();
-    const where = ["m.type = 'dotation'", "c.type = 'Courant'"];
+    const where = ['1 = 1'];
     const params = [];
     if (filtres.compte) { where.push('m.compte_id = ?'); params.push(Number(filtres.compte)); }
     if (filtres.mois) { where.push('substr(m.date, 1, 7) = ?'); params.push(filtres.mois); }
@@ -345,20 +349,26 @@ export function afficherSuivi(conteneur) {
       params.push(`%${texte}%`, `%${texte}%`);
     }
     return db.lire(`
-      SELECT m.id, m.date, m.montant, m.libelle, m.compte_id, r.nom AS reserve, r.rubrique_id
+      SELECT m.id, m.date, m.type, m.montant, m.libelle, m.compte_id, c.type AS type_compte,
+             r.nom AS reserve, r.rubrique_id
       FROM mouvements_reserve m
       JOIN reserves r ON r.id = m.reserve_id
       JOIN comptes c ON c.id = m.compte_id
       WHERE ${where.join(' AND ')}
       ORDER BY m.date DESC, m.id DESC`, params)
-      .map(x => ({ ...x, montantMois: -x.montant, realise: x.date <= jour }));
+      .map(x => {
+        const compte = x.type === 'dotation' && x.type_compte === 'Courant';
+        return { ...x, montantMois: -x.montant, compte, realise: x.date <= jour };
+      });
   }
   function ligneReserve(x) {
     const tr = document.createElement('tr');
-    tr.className = 'ligne-reserve';
-    const detail = [`Réserve « ${x.reserve} »`, x.libelle].filter(Boolean).join(' — ');
+    tr.className = x.compte ? 'ligne-reserve' : 'ligne-reserve info';
+    const detail = [`Réserve « ${x.reserve} » · ${TYPES_MVT[x.type] ?? x.type}`, x.libelle].filter(Boolean).join(' — ');
     const tdMontant = creer('td', x.montantMois < 0 ? 'num negatif' : 'num', euros(x.montantMois));
-    tdMontant.title = x.montantMois < 0 ? 'Argent mis de côté dans la réserve' : 'Argent repris de la réserve';
+    tdMontant.title = x.compte
+      ? (x.montantMois < 0 ? 'Argent mis de côté : compté dans l\'argent disponible' : 'Argent repris : compté dans l\'argent disponible')
+      : 'Pour information : non compté dans le total (déjà compté via le virement, la provision ou la dépense)';
     const lien = creer('a', 'discret', 'Voir les réserves');
     lien.href = '#/reserves';
     const tdActions = creer('td', 'col-actions');
@@ -370,7 +380,7 @@ export function afficherSuivi(conteneur) {
       creer('td', null, detail),
       creer('td', null, moisFr(x.date)),
       tdMontant,
-      creer('td', null, x.realise ? 'Réserve' : 'Réserve (prévue)'),
+      creer('td', null, `${x.realise ? 'Réserve' : 'Réserve (prévue)'}${x.compte ? '' : ' · info'}`),
       tdActions);
     return tr;
   }
@@ -430,7 +440,7 @@ export function afficherSuivi(conteneur) {
     const mvtsReserves = lireReserves();
     const { mois, provisions } = lireProvisions();
     const totalOps = ops.reduce((s, o) => s + o.montant_affiche, 0);
-    const totalRes = mvtsReserves.reduce((s, x) => s + x.montantMois, 0);
+    const totalRes = mvtsReserves.filter(x => x.compte).reduce((s, x) => s + x.montantMois, 0);
     const totalProv = provisions.reduce((s, p) => s + p.montantMois, 0);
     $('entete-montant').textContent = filtres.mois ? `Montant (${moisFr(`${filtres.mois}-01`)})` : 'Montant';
     const morceaux = [];
