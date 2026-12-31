@@ -17,7 +17,7 @@ import { afficherImportCorrespondances } from './vues/import-correspondances.js'
 import { afficherImportBanque } from './vues/import-banque.js';
 import { afficherAnnee } from './vues/annee.js';
 import { afficherImportAnnee } from './vues/import-annee.js';
-
+import { afficherReport } from './vues/report.js';
 const ROUTES = {
   '': afficherAccueil,
   'comptes': afficherComptes,
@@ -36,10 +36,9 @@ const ROUTES = {
   'import-banque': afficherImportBanque,
   'annee': afficherAnnee,
   'annee/import': afficherImportAnnee,
+  'report': afficherReport,
 };
-
 const routeCourante = () => location.hash.replace(/^#\/?/, '');
-
 function rafraichir() {
   document.getElementById('nom-fichier').textContent = db.nomFichier() ?? 'Aucun fichier ouvert';
   const vue = ROUTES[routeCourante()];
@@ -54,7 +53,6 @@ function rafraichir() {
   }
   vue(conteneur);
 }
-
 async function surNouveau() {
   if (db.estOuverte() && !confirm('Créer un nouveau fichier vide ? Le fichier actuel sera fermé.')) return;
   try {
@@ -65,7 +63,6 @@ async function surNouveau() {
     if (e.name !== 'AbortError') message(`Création impossible : ${e.message}`, 'erreur');
   }
 }
-
 async function surOuvrir() {
   try {
     await db.ouvrirFichier();
@@ -75,7 +72,6 @@ async function surOuvrir() {
     if (e.name !== 'AbortError') message(`Ouverture impossible : ${e.message}`, 'erreur');
   }
 }
-
 async function demarrer() {
   if (!('showOpenFilePicker' in window)) {
     message("Ce navigateur ne permet pas d'ouvrir un fichier local. Utilise Edge ou Chrome.", 'erreur');
@@ -92,9 +88,7 @@ async function demarrer() {
   message('Prêt.');
   rafraichir();
 }
-
 document.getElementById('btn-nouveau').addEventListener('click', surNouveau);
 document.getElementById('btn-ouvrir').addEventListener('click', surOuvrir);
 window.addEventListener('hashchange', () => { message(''); rafraichir(); });
-
 demarrer();
